@@ -1,0 +1,14 @@
+# Deep learning
+torch
+torchvision
+
+# Data processing
+numpy
+pandas
+
+# Image processing and visualization
+pillow
+matplotlib
+
+# Model explainability
+grad-cam

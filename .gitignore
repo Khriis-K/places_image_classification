@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+models/
+*.pt
+*.pth
+*.zip
+places365_sample/
+original_image.png
+places365_sample.zip

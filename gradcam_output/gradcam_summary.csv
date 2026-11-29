@@ -1,0 +1,2 @@
+num_images,top1_accuracy,top5_accuracy,valid_predicted_cams,valid_actual_cams
+10,0.6,0.8,10,10

@@ -1,0 +1,4 @@
+filename,condition,actual_category,predicted_category,confidence,original_class_probability,actual_class_probability,top1_correct,top5_correct,prediction_changed
+Places365_val_00000454.jpg,Baseline,/h/hotel_room,/d/dorm_room,0.6648374795913696,0.6648374795913696,0.06234191730618477,False,True,False
+Places365_val_00000454.jpg,Targeted Masking,/h/hotel_room,/d/dorm_room,0.6383237242698669,0.6383237242698669,0.02914273366332054,False,True,False
+Places365_val_00000454.jpg,Random Masking,/h/hotel_room,/d/dorm_room,0.517885684967041,0.517885684967041,0.021793914958834648,False,False,False
