@@ -306,29 +306,55 @@
   <div class="kicker">Task 7 · Distributed training</div>
   <h2>4 GPUs on 2 nodes with PyTorch DDP</h2>
   <div class="stats">
-    <div class="stat"><div class="num">265 → 72 min</div><div class="lbl">10 epochs, 1 GPU vs 4 GPUs</div></div>
-    <div class="stat"><div class="num">3.7×</div><div class="lbl">speedup (93% efficiency)</div></div>
+    <div class="stat"><div class="num">265 → 72 min</div><div class="lbl">10 epochs: 1 GPU vs 4 GPUs</div></div>
+    <div class="stat"><div class="num">3.7×</div><div class="lbl">speedup (93% parallel efficiency)</div></div>
     <div class="stat"><div class="num">56.73%</div><div class="lbl">val top-1 (1 GPU: 56.70%)</div></div>
   </div>
-  <div class="body">
-    <ul class="small todo">
-      <li>How DDP works in one sentence; batch and learning-rate scaling</li>
-    </ul>
+  <div class="cols" style="align-items:start">
+    <div>
+      <p style="margin:0 0 10px"><strong>How distributed data parallel works</strong></p>
+      <ul>
+        <li>One process per GPU, each with a full copy of the model</li>
+        <li>Each GPU trains on its own quarter of every epoch's images</li>
+        <li>After each step, GPUs average gradients (<strong>all-reduce</strong>), so all copies stay identical</li>
+      </ul>
+    </div>
+    <div>
+      <p style="margin:0 0 10px"><strong>What we changed from 1 GPU</strong></p>
+      <ul>
+        <li>256 images per GPU → global batch of 1,024</li>
+        <li>Learning rate scaled with the batch: 0.04 → 0.16 (linear scaling rule)</li>
+        <li>Gradients travel over InfiniBand between nodes (NCCL)</li>
+      </ul>
+    </div>
   </div>
 </section>
 
 <section class="slide" data-presenter="Chris">
   <div class="kicker">Task 8 · Scaling</div>
   <h2>8 GPUs: 4 h 25 min → 37 min</h2>
+  <p class="sub" style="margin-bottom:8px">Same model, same 10 epochs; 256 images per GPU on 1, 2, 4 and 8 V100s</p>
   <div class="rows">
     <figure><img src="../docs/figures/task8/scaling.png" alt="Speedup and parallel efficiency"></figure>
     <table>
-      <tr><th class="n">GPUs</th><th class="n">Nodes</th><th class="n">Total</th><th class="n">Speedup</th><th class="n">Eff.</th><th class="n">Top-1</th></tr>
-      <tr><td class="n">1</td><td class="n">1</td><td class="n">265 m</td><td class="n">1.00×</td><td class="n">100%</td><td class="n">56.70%</td></tr>
-      <tr><td class="n">2</td><td class="n">1</td><td class="n">139 m</td><td class="n">1.91×</td><td class="n">96%</td><td class="n">56.81%</td></tr>
-      <tr><td class="n">4</td><td class="n">2</td><td class="n">72 m</td><td class="n">3.71×</td><td class="n">93%</td><td class="n">56.73%</td></tr>
-      <tr class="hl"><td class="n">8</td><td class="n">4</td><td class="n">37 m</td><td class="n">7.18×</td><td class="n">90%</td><td class="n">56.75%</td></tr>
+      <tr><th class="n">GPUs</th><th class="n">Nodes</th><th class="n">Train + val</th><th class="n">Speedup</th><th class="n">Efficiency</th><th class="n">Val top-1</th></tr>
+      <tr><td class="n">1</td><td class="n">1</td><td class="n">265.5 min</td><td class="n">1.00×</td><td class="n">100%</td><td class="n">56.70%</td></tr>
+      <tr><td class="n">2</td><td class="n">1</td><td class="n">139.1 min</td><td class="n">1.91×</td><td class="n">95.5%</td><td class="n">56.81%</td></tr>
+      <tr><td class="n">4</td><td class="n">2</td><td class="n">71.6 min</td><td class="n">3.71×</td><td class="n">92.6%</td><td class="n">56.73%</td></tr>
+      <tr class="hl"><td class="n">8</td><td class="n">4</td><td class="n">37.0 min</td><td class="n">7.18×</td><td class="n">89.8%</td><td class="n">56.75%</td></tr>
     </table>
+  </div>
+</section>
+
+<section class="slide" data-presenter="Chris">
+  <div class="kicker">Task 8 · Accuracy</div>
+  <h2>Same accuracy with 8× fewer updates</h2>
+  <div class="rows">
+    <figure><img src="../docs/figures/task8/accuracy_lr.png" alt="Learning-rate schedules and validation accuracy per epoch"></figure>
+    <ul class="small">
+      <li>Learning rate scales with the global batch: 0.04 on 1 GPU up to 0.32 on 8</li>
+      <li>Bigger batches fall behind mid-training (high learning rate), then catch up as it decays: all four end within 0.11 points</li>
+    </ul>
   </div>
 </section>
 
@@ -336,10 +362,12 @@
   <div class="kicker">Task 8 · Why not perfectly linear</div>
   <h2>~97 MB of gradients exchanged every step</h2>
   <div class="cols wide-left">
-    <figure><img src="../docs/figures/task8/step_time.png" alt="Step time breakdown"></figure>
-    <ul class="small todo">
-      <li>Communication over the network between nodes</li>
-      <li>Large batches lag mid-training (epochs 3–5), then catch up</li>
+    <figure><img src="../docs/figures/task8/step_time.png" alt="Time per training step on 1, 2, 4 and 8 GPUs"></figure>
+    <ul class="small">
+      <li>Compute per GPU stays at 232 ms a step; the extra 11–22 ms is the efficiency loss</li>
+      <li>That extra is mostly the gradient all-reduce, partly overlapped with the backward pass</li>
+      <li>Between nodes it goes over InfiniBand, slower than PCIe inside a node</li>
+      <li>Ring all-reduce traffic per GPU levels off at 2× the gradients, so efficiency drops slowly: 95 → 93 → 90%</li>
     </ul>
   </div>
 </section>
@@ -367,8 +395,9 @@
   <div class="body">
     <ul>
       <li><strong>56.5% top-1 / 86.6% top-5</strong> on 365 scene classes with a fine-tuned ResNet-50</li>
-      <li><strong>7.2× faster on 8 GPUs</strong> with no loss in accuracy</li>
-      <li class="todo">Next: profiling, spatial pyramid pooling, flip averaging at test time</li>
+      <li><strong>Feeding the GPUs mattered:</strong> unpacking the data into node-local RAM removed the loading bottleneck</li>
+      <li><strong>7.2× faster on 8 GPUs across 4 nodes</strong> (90% efficiency) with no loss in accuracy</li>
+      <li><strong>Next:</strong> profile where each step's time goes, try spatial pyramid pooling, and flip averaging at test time</li>
     </ul>
   </div>
 </section>
