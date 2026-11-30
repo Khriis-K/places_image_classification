@@ -395,7 +395,7 @@
   <div class="body">
     <ul>
       <li><strong>56.5% top-1 / 86.6% top-5</strong> on 365 scene classes with a fine-tuned ResNet-50</li>
-      <li><strong>Keeping the GPUs busy was the key:</strong> node-local data, mixed precision and channels-last give ~3× the throughput of plain FP32 at the same accuracy; the GPU is busy 99.9% of the time</li>
+      <li><strong>Keeping the GPUs busy was the key:</strong> half precision + a GPU-friendly memory layout train ~3× faster than plain FP32 at the same accuracy; loading data from each node's memory keeps the GPUs fed</li>
       <li><strong>7.2× faster on 8 GPUs across 4 nodes</strong> (90% efficiency) with no loss in accuracy</li>
       <li><strong>The model looks at the right places:</strong> blacking out the regions Grad-CAM highlights hurts confidence far more than random masks (10-image check)</li>
       <li><strong>Next:</strong> spatial pyramid pooling (in progress), flip averaging at test time, a larger stratified explainability sample</li>
