@@ -128,7 +128,8 @@ def main():
     class_names = read_categories(Path(args.root) / "filelists")
 
     ckpt = torch.load(args.checkpoint, map_location="cpu")
-    model = build_model(pretrained=False, num_classes=len(class_names))
+    pooling = ckpt.get("args", {}).get("pooling", "global")
+    model = build_model(pretrained=False, num_classes=len(class_names), pooling=pooling)
     model.load_state_dict(ckpt["model"])
     model.to(device, memory_format=memory_format)
     print(f"{args.checkpoint}: epoch {ckpt['epoch'] + 1}, val top-1 {ckpt['val_top1']:.4f} during training")
