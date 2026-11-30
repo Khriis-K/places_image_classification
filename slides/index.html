@@ -252,50 +252,307 @@
 <!-- ===== END HALAS ===== -->
 
 
+
 <!-- ======================================================================
-     ===== BEGIN ASHLEY: Task 6 (evaluation) =====
+     ===== BEGIN ASHLEY: Task 6 (evaluation and explainability) =====
      Sources: docs/task6_evaluation.md, docs/figures/task6/summary.md
+     Additional experiments: Grad-CAM and robustness analysis
      ====================================================================== -->
+
+<!-- Slide 1: Test set results -->
 <section class="slide" data-presenter="Ashley">
   <div class="kicker">Task 6 · Evaluation</div>
   <h2>Test set results</h2>
-  <p class="sub">36,500 images never used for training or model selection</p>
+
+  <p class="sub">
+    36,500 images never used for training or model selection
+  </p>
+
   <div class="stats">
-    <div class="stat"><div class="num">56.5%</div><div class="lbl">top-1, single crop</div></div>
-    <div class="stat"><div class="num">86.6%</div><div class="lbl">top-5, single crop</div></div>
-    <div class="stat"><div class="num">57.2%</div><div class="lbl">top-1, 10-crop average</div></div>
-    <div class="stat"><div class="num">87.1%</div><div class="lbl">top-5, 10-crop average</div></div>
+    <div class="stat">
+      <div class="num">56.5%</div>
+      <div class="lbl">top-1, single crop</div>
+    </div>
+
+    <div class="stat">
+      <div class="num">86.6%</div>
+      <div class="lbl">top-5, single crop</div>
+    </div>
+
+    <div class="stat">
+      <div class="num">57.2%</div>
+      <div class="lbl">top-1, 10-crop average</div>
+    </div>
+
+    <div class="stat">
+      <div class="num">87.1%</div>
+      <div class="lbl">top-5, 10-crop average</div>
+    </div>
   </div>
+
   <div class="body">
-    <p class="todo">How this compares to the published ResNet-50 on Places365, and to our validation number (56.70%)</p>
+    <ul>
+      <li>
+        <strong>Consistent generalization:</strong>
+        test top-1 accuracy (56.54%) closely matches
+        validation accuracy (56.70%)
+      </li>
+
+      <li>
+        Our ResNet-50 outperforms the paper's fine-tuned
+        ResNet-152 by <strong>2.4 percentage points in top-1
+        and 2.0 points in top-5</strong> using 10 crops
+      </li>
+
+      <li>
+        10-crop averaging improves top-1 accuracy by
+        0.64 percentage points, but costs
+        <strong>5.4× more inference time</strong>
+        (26 s → 139 s)
+      </li>
+    </ul>
   </div>
 </section>
 
+
+<!-- Slide 2: Per-class accuracy -->
 <section class="slide" data-presenter="Ashley">
   <div class="kicker">Task 6 · Per class</div>
   <h2>From 97% (boxing ring) to 2% (river)</h2>
-  <div class="body">
-    <figure><img src="../docs/figures/task6/best_worst_classes.png" alt="Best and worst classes"></figure>
-  </div>
-</section>
 
-<section class="slide" data-presenter="Ashley">
-  <div class="kicker">Task 6 · Confusions</div>
-  <h2>Most mistakes are reasonable</h2>
+  <p class="sub">
+    Distinctive scenes are easier to classify than generic scenes
+  </p>
+
   <div class="cols wide-left">
-    <figure><img src="../docs/figures/task6/top_confusions.png" alt="Most-confused class pairs"></figure>
+    <figure>
+      <img
+        src="../docs/figures/task6/best_worst_classes.png"
+        alt="Best and worst performing scene categories">
+    </figure>
+
     <div>
       <ul class="small">
-        <li>stadium/football → stadium/soccer (35%)</li>
-        <li>ice rink → hockey arena (27%)</li>
-        <li>chemistry lab → biology lab (22%)</li>
-        <li>shower → bathroom (22%)</li>
-        <li>classroom → lecture room (20%)</li>
+        <li>
+          <strong>57% median accuracy</strong>
+          across 365 scene categories
+        </li>
+
+        <li>
+          36 classes above 80% accuracy;
+          32 classes below 30%
+        </li>
+
+        <li>
+          Strongest classes have distinctive objects
+          or spatial layouts
+        </li>
+
+        <li>
+          Weakest classes overlap with more specific
+          scene categories
+        </li>
+
+        <li>
+          Class imbalance does not appear to explain
+          the weakest categories
+        </li>
       </ul>
     </div>
   </div>
 </section>
+
+
+<!-- Slide 3: Confusion matrix -->
+<section class="slide" data-presenter="Ashley">
+  <div class="kicker">Task 6 · Confusions</div>
+  <h2>Most mistakes involve visually similar scenes</h2>
+
+  <div class="cols wide-left">
+    <figure>
+      <img
+        src="../docs/figures/task6/confusion_top.png"
+        alt="Confusion matrix of the most-confused scene categories">
+
+      <figcaption>
+        Row-normalized confusion matrix of 24 highly confused classes
+      </figcaption>
+    </figure>
+
+    <div>
+      <ul class="small">
+        <li>Football stadium → Soccer stadium (35%)</li>
+
+        <li>Ice rink → Hockey arena (27%)</li>
+
+        <li>Chemistry lab → Biology lab (22%)</li>
+
+        <li>Shower → Bathroom (22%)</li>
+
+        <li>Classroom → Lecture room (20%)</li>
+
+        <li>
+          <strong>69% of incorrect top-1 predictions</strong>
+          still include the correct class in the top five
+        </li>
+      </ul>
+
+      <p class="small muted">
+        A single image may legitimately fit multiple scene categories.
+      </p>
+    </div>
+  </div>
+</section>
+
+
+<!-- Slide 4: Grad-CAM explainability -->
+<section class="slide" data-presenter="Ashley">
+  <div class="kicker">Task 6 · Explainability</div>
+  <h2>Similar scenes share visual features</h2>
+
+  <p class="sub" style="margin-bottom:8px">
+    Exploratory Grad-CAM analysis on 10 randomly sampled test images
+  </p>
+
+  <div class="rows">
+    <figure>
+      <img
+        src="../docs/figures/task6/explainability/gradcam_comparison.png"
+        alt="Original hotel room image and Grad-CAM heatmaps for dorm room and hotel room">
+
+      <figcaption>
+        Original image · Predicted-class Grad-CAM · Actual-class Grad-CAM
+      </figcaption>
+    </figure>
+
+    <ul class="small">
+      <li>
+        <strong>Grad-CAM:</strong> uses gradients and feature maps
+        from the final convolutional block to identify regions
+        influential to a selected class
+      </li>
+
+      <li>
+        Predicted class: <strong>dorm room (66.48%)</strong> |
+        Actual class: <strong>hotel room (6.23% assigned probability)</strong>
+      </li>
+
+      <li>
+        Both heatmaps highlight similar spatial regions,
+        suggesting overlapping visual features
+      </li>
+    </ul>
+  </div>
+</section>
+
+<!-- Slide 5: Robustness methodology -->
+<section class="slide" data-presenter="Ashley">
+  <div class="kicker">Task 6 · Robustness</div>
+  <h2>What happens when we mask influential regions?</h2>
+
+  <p class="sub" style="margin-bottom:8px">
+    Continuing with the hotel room vs. dorm room example
+  </p>
+
+  <div class="rows">
+    <figure>
+      <img
+        src="../docs/figures/task6/explainability/robustness_comparison_masks.png"
+        alt="Comparison of spatial masking strategies">
+
+        <figcaption>
+        20% occlusion of the same image using four masking
+        strategies; probability drops measured in percentage points
+        </figcaption>
+    </figure>
+
+    <ul class="small">
+      <li>
+        <strong>High relevance:</strong>
+        mask regions with the highest Grad-CAM relevance
+      </li>
+
+      <li>
+        <strong>Low relevance:</strong>
+        mask regions with the lowest Grad-CAM relevance
+      </li>
+
+      <li>
+        <strong>Random and center:</strong>
+        comparison conditions independent of Grad-CAM
+      </li>
+
+      <li>
+        Measure how much the original predicted
+        class probability changes after masking
+      </li>
+    </ul>
+  </div>
+</section>
+
+
+<!-- Slide 6: Robustness results -->
+<section class="slide" data-presenter="Ashley">
+  <div class="kicker">Task 6 · Robustness</div>
+  <h2>Masking high-relevance regions reduces confidence</h2>
+
+  <p class="sub" style="margin-bottom:8px">
+    10 test images · Four occlusion levels · Five random
+    trials per image per level
+  </p>
+
+  <div class="cols wide-right">
+    <div>
+      <p style="margin:0 0 10px">
+        <strong>Key findings</strong>
+      </p>
+
+      <ul class="small">
+        <li>
+          High-relevance masking consistently causes
+          greater probability drops than random masking
+        </li>
+
+        <li>
+          At 30% occlusion:
+          <strong>~28 pp vs. ~14 pp</strong>
+          for high relevance and random masking
+        </li>
+
+        <li>
+          Low-relevance masking has minimal impact
+          on prediction confidence
+        </li>
+
+        <li>
+          Center masking slightly exceeds high-relevance
+          masking at 40% occlusion
+        </li>
+      </ul>
+
+      <p class="small muted">
+        Results support Grad-CAM's ability to identify
+        influential regions in our exploratory sample.
+        A larger stratified evaluation is future work.
+      </p>
+    </div>
+
+    <figure>
+      <img
+        src="../docs/figures/task6/explainability/probability_drop.png"
+        alt="Mean probability drop across masking strategies and occlusion levels">
+
+      <figcaption>
+        Average original predicted-class probability drop
+        in percentage points
+      </figcaption>
+    </figure>
+  </div>
+</section>
+
+
 <!-- ===== END ASHLEY ===== -->
+
 
 
 <!-- ======================================================================
