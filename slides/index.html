@@ -284,9 +284,9 @@
   <div class="body">
     <ul>
       <li>50-layer convolutional network, starting from <strong>ImageNet-pretrained</strong> weights</li>
-      <li>Replace the 1,000-class output layer with a <strong>365-class</strong> layer</li>
-      <li><strong>Fine-tune every layer</strong> on Places365, not just the new one</li>
-      <li class="todo">Why ResNet-50 over the alternatives we considered</li>
+      <li>Replace the final layer that scores 1,000 ImageNet object categories. The new layer gives each of the <strong>365 scene categories</strong> a score, and the highest score is the model’s prediction.</li>
+      <li><strong>Fine-tune every layer</strong> on labeled scene photos. This lets the network adapt features it learned from objects to recognize a place from cues such as shelves, aisles and their layout.</li>
+      <li>Published Places365 results put ResNet-50 and the deeper ResNet-152 near 55% top-1 accuracy. ResNet-50 uses roughly one-third as much computation per image, making repeated training runs practical.</li>
     </ul>
   </div>
 </section>
@@ -304,7 +304,7 @@
         <tr><td>0.01</td><td class="n">56.32%</td><td class="n">86.28%</td><td class="n">4 h 31 m</td></tr>
         <tr class="hl"><td>0.04</td><td class="n">56.70%</td><td class="n">86.65%</td><td class="n">5 h 10 m</td></tr>
       </table>
-      <p class="small todo">Training recipe in one line (warmup + cosine, label smoothing, mixed precision)</p>
+      <p class="small"><strong>0.04</strong> led the five-rate sweep. We raised the learning rate over 500 steps, then gradually lowered it to zero with a cosine schedule. We used mixed precision and 0.1 label smoothing.</p>
     </div>
   </div>
 </section>
@@ -313,8 +313,8 @@
   <div class="kicker">Task 5 · Visualization</div>
   <h2>Loss and accuracy per epoch (TensorBoard)</h2>
   <div class="cols wide-right">
-    <figure><img src="../docs/figures/task5/final_loss.png" alt="Training and validation loss"></figure>
-    <figure><img src="../docs/figures/task5/final_accuracy.png" alt="Training and validation accuracy"></figure>
+    <figure><img src="../docs/figures/task5/final_loss.png" alt="Training and validation loss"><ul class="small"><li>Training and validation loss both fell overall across the 10 epochs.</li></ul></figure>
+    <figure><img src="../docs/figures/task5/final_accuracy.png" alt="Training and validation accuracy"><ul class="small"><li>The 0.04 learning rate overtook 0.01 at epoch 9 and finished at 56.7% validation top-1.</li></ul></figure>
   </div>
 </section>
 <!-- ===== END HALAS ===== -->
@@ -415,13 +415,22 @@
 
 
 <!-- ======================================================================
-     ===== BEGIN HALAS (optional): Task 9 profiling =====
-     Remove data-hidden once results are in.
+     ===== BEGIN HALAS: Task 9 profiling =====
      ====================================================================== -->
-<section class="slide" data-presenter="Halas" data-hidden>
+<section class="slide" data-presenter="Halas">
   <div class="kicker">Task 9 · Profiling</div>
-  <h2 class="todo">Where the time goes</h2>
-  <div class="body"><p class="todo">PyTorch Profiler / nvidia-smi results, optimizations tried, before vs after</p></div>
+  <h2>One GPU went from 351 to 1,104 images per second</h2>
+  <p class="sub">Throughput measures how many training images the GPUs process each second. The V100 was busy 99.9% of the time.</p>
+  <div class="body">
+    <table>
+      <tr><th scope="col">Training setup</th><th scope="col" class="n">1 GPU · images/sec</th><th scope="col" class="n">8 GPUs · images/sec</th></tr>
+      <tr><td>Start with 32-bit calculations</td><td class="n">351</td><td class="n">2,765</td></tr>
+      <tr><td>Use faster 16-bit math where possible (mixed precision)</td><td class="n">739</td><td class="n">5,678</td></tr>
+      <tr class="hl"><td>Also store each pixel’s color values together (channels-last)</td><td class="n">1,104</td><td class="n">8,367</td></tr>
+    </table>
+    <p style="margin:20px 0 0"><strong>Speed.</strong> 16-bit numbers use half the space and retain fewer digits. The V100 can multiply them faster. Mixed precision keeps sensitive calculations in 32-bit.</p>
+    <p style="margin:16px 0 0"><strong>Accuracy.</strong> On one GPU, validation top-1 was 48.53% at baseline and 48.48% with both changes after 262,144 training images. The final model reached 56.70% on the same validation set after 10 full epochs.</p>
+  </div>
 </section>
 <!-- ===== END HALAS (optional) ===== -->
 
