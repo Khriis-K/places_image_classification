@@ -129,7 +129,7 @@
   <div class="kicker">TAC 450 · Capstone</div>
   <h1>What kind of place is this?<br>Scene classification on Places365</h1>
   <p class="sub">ResNet-50 on 1.8M images, trained on 1 to 8 GPUs on USC CARC</p>
-  <div class="team">Ashley Zapata Minero · Naaz Vemmerath Kulangara · Halas Graden · Christopher Kuizon</div>
+  <div class="team">Ashley Zapata Minero · Halas Graden · Christopher Kuizon · Naaz Vemmerath Kulangara</div>
 </section>
 
 <section class="slide" data-presenter="Naaz">
@@ -161,8 +161,30 @@
       <li>A <strong>kitchen</strong> and a <strong>restaurant kitchen</strong> contain almost the same objects</li>
       <li>An <strong>airport terminal</strong> and a <strong>train platform</strong> look very similar</li>
       <li>Goal: classify a 256×256 photo into one of <strong>365 scene categories</strong>; report top-1 and top-5</li>
-      <li class="todo">Why top-5 matters (one image can be a park, a botanical garden, or a picnic area)</li>
+      <li><strong>Top-5 matters</strong> because scene labels are often ambiguous: one image can reasonably be called a <strong>park</strong>, a <strong>botanical garden</strong>, or a <strong>picnic area</strong></li>
     </ul>
+  </div>
+</section>
+
+<section class="slide" data-presenter="Naaz">
+  <div class="kicker">Task 1 · Problem</div>
+  <h2>Scene Recognition Applications</h2>
+  <p class="sub">Where is this used?</p>
+  <div class="cols" style="grid-template-columns: 1fr 2fr; align-items: start;">
+    <ul>
+      <li>Applications like:
+        <ul>
+          <li>Robotics and autonomous navigation</li>
+          <li>Photo organization and search</li>
+          <li>Vision task context</li>
+          <li>Content moderation and geo-analysis</li>
+        </ul>
+      </li>
+    </ul>
+    <figure>
+      <img src="../docs/figures/task1/autonomous.jpeg" alt="Waymo autonomous vehicle">
+      <figcaption>Scene recognition in autonomous driving. Image: Waymo (waymo.com/waymo-driver)</figcaption>
+    </figure>
   </div>
 </section>
 
@@ -187,15 +209,62 @@
 <section class="slide" data-presenter="Naaz">
   <div class="kicker">Task 2 · Preprocessing</div>
   <h2>Clean data, but loading it fast was the hard part</h2>
-  <div class="cols">
-    <div>
-      <ul class="small">
-        <li>Every image already 256×256 RGB: no cleaning needed</li>
-        <li>Mild imbalance (largest class 1.6× the smallest): no reweighting</li>
-        <li>Stratified 5% of training held out for validation</li>
-        <li>Dataset unpacked into node-local RAM at job start (69 s) because shared storage couldn't keep the GPU fed</li>
-        <li class="todo">Augmentations used (random crop, flip, …)</li>
-      </ul>
+  <div class="body">
+    <ul class="small">
+      <li>Every image already 256×256 RGB: no cleaning needed</li>
+      <li>Mild imbalance (largest class 1.6× the smallest): no reweighting</li>
+      <li>Dataset unpacked into node-local RAM at job start (69 s) because shared storage couldn't keep the GPU fed</li>
+    </ul>
+    <div style="margin-top:auto; width:85%; align-self:center; text-align:center;">
+      <table style="font-size:30px;">
+        <tr><th></th><th class="n" style="font-size:20px;">Shared storage</th><th class="n" style="font-size:20px;">Node-local RAM</th></tr>
+        <tr><td style="padding:16px 20px;">Read one file</td><td class="n" style="padding:16px 20px;">22 ms</td><td class="n" style="padding:16px 20px;">0.03 ms</td></tr>
+        <tr class="hl"><td style="padding:16px 20px;">DataLoader, 8 workers</td><td class="n" style="padding:16px 20px;">399 img/s</td><td class="n" style="padding:16px 20px;">2,190 img/s</td></tr>
+      </table>
+      <p style="margin:14px 0 0; font-size:24px;" class="muted"><strong>5.5× faster</strong> after a 69 s unpack at job start</p>
+    </div>
+  </div>
+</section>
+
+<section class="slide" data-presenter="Naaz">
+  <div class="kicker">Task 2 · Preprocessing</div>
+  <h2>Train / validation / test split</h2>
+  <div class="body">
+    <table>
+      <tr><th>Split</th><th>Source</th><th class="n">Images</th></tr>
+      <tr><td>Train</td><td>95% of official training set</td><td class="n">1,713,290</td></tr>
+      <tr><td>Validation</td><td>5% of official training set</td><td class="n">90,170</td></tr>
+      <tr class="hl"><td>Test</td><td>Official validation set (100 per class)</td><td class="n">36,500</td></tr>
+    </table>
+    <ul class="small" style="margin-top:20px;">
+      <li><strong>Stratified</strong> (5% of each class) and <strong>seeded</strong> (fixed random seed = 0), so every run gets the same split</li>
+      <li>The test set is never used for training or tuning</li>
+    </ul>
+  </div>
+</section>
+
+
+<section class="slide" data-presenter="Naaz">
+  <div class="kicker">Task 2 · Preprocessing</div>
+  <h2>Training with Transforms</h2>
+  <p class="sub">Random augmentations applied on the fly, so each epoch sees a different version of every image</p>
+  <div class="rows">
+    <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:24px;">
+      <div class="stat">
+        <strong style="font-size:22px;">1. Random crop</strong>
+        <p class="small" style="margin:6px 0 0;">Random region covering 35–100% of the image, resized to 224×224</p>
+        <p class="small muted" style="margin:6px 0 0;">Teaches the model to recognize a scene from partial views and different framings</p>
+      </div>
+      <div class="stat">
+        <strong style="font-size:22px;">2. Horizontal flip</strong>
+        <p class="small" style="margin:6px 0 0;">A mirrored scene is still the same scene</p>
+        <p class="small muted" style="margin:6px 0 0;">Makes the model treat mirrored and un-mirrored versions as the same</p>
+      </div>
+      <div class="stat">
+        <strong style="font-size:22px;">3. Color jitter</strong>
+        <p class="small" style="margin:6px 0 0;">Brightness, contrast, saturation up to 20%</p>
+        <p class="small muted" style="margin:6px 0 0;">Robust to lighting and camera differences; hue is left alone because color is informative</p>
+      </div>
     </div>
     <figure>
       <img src="../docs/figures/task5/dataset_augmentations.png" alt="One image and random augmentations">
@@ -204,7 +273,6 @@
   </div>
 </section>
 <!-- ===== END NAAZ ===== -->
-
 
 <!-- ======================================================================
      ===== BEGIN HALAS: Tasks 3–5 (model, training, TensorBoard) =====
