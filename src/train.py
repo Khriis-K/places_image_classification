@@ -26,11 +26,12 @@ import torch.distributed as dist
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.nn.parallel import DistributedDataParallel as DDP
-from torch.utils.tensorboard import SummaryWriter
 from torchvision import models
 from torchvision.utils import make_grid
 
 from data import available_cpus, build_datasets, build_loaders, denormalize
+
+REGIONAL_GRIDS = {"global-2x2": (2, 2), "global-2x1": (2, 1)}
 
 
 # TensorBoard "Custom Scalars" tab: train and validation curves on the same chart (Task 5)
@@ -58,6 +59,8 @@ def parse_args():
     p.add_argument("--channels-last", action=argparse.BooleanOptionalAction, default=True,
                    help="NHWC memory layout; ~1.5x faster AMP on V100 Tensor Cores (src/train_bench.py)")
     p.add_argument("--pretrained", action=argparse.BooleanOptionalAction, default=True, help="start from ImageNet weights")
+    p.add_argument("--pooling", choices=["global", *REGIONAL_GRIDS], default="global",
+                   help="global average alone or concatenated with regional averages (rows x columns)")
     p.add_argument("--limit-train-batches", type=int, default=None, help="cap batches per epoch, for quick tests")
     p.add_argument("--limit-val-batches", type=int, default=None)
     p.add_argument("--log-every", type=int, default=50, help="steps between progress logs")
@@ -73,10 +76,32 @@ def setup_distributed():
     return dist.get_rank(), dist.get_world_size(), int(os.environ["LOCAL_RANK"])
 
 
-def build_model(pretrained, num_classes=365):
+class GlobalRegionalPool(nn.Module):
+    def __init__(self, grid):
+        super().__init__()
+        self.grid = grid
+
+    def forward(self, features):
+        whole = F.adaptive_avg_pool2d(features, 1).flatten(1)
+        regions = F.adaptive_avg_pool2d(features, self.grid).flatten(1)
+        return torch.cat((whole, regions), dim=1)
+
+
+def build_model(pretrained, num_classes=365, pooling="global"):
     weights = models.ResNet50_Weights.IMAGENET1K_V2 if pretrained else None
     model = models.resnet50(weights=weights)
-    model.fc = nn.Linear(model.fc.in_features, num_classes)  # new 365-class head, randomly initialized
+    channels = model.fc.in_features
+    model.fc = nn.Linear(channels, num_classes)
+    if pooling != "global":
+        grid = REGIONAL_GRIDS[pooling]
+        model.avgpool = GlobalRegionalPool(grid)
+        # Start from the control's logits and preserve its RNG state for the data loader.
+        with torch.random.fork_rng(devices=[]), torch.no_grad():
+            expanded = nn.Linear(channels * (1 + math.prod(grid)), num_classes)
+            expanded.weight[:, :channels].copy_(model.fc.weight)
+            expanded.weight[:, channels:].zero_()
+            expanded.bias.copy_(model.fc.bias)
+        model.fc = expanded
     return model
 
 
@@ -167,6 +192,8 @@ def evaluate(model, loader, device, amp, memory_format, limit=None):
 
 
 def main():
+    from torch.utils.tensorboard import SummaryWriter
+
     process_start = time.perf_counter()
     args = parse_args()
     rank, world_size, local_rank = setup_distributed()
@@ -199,7 +226,7 @@ def main():
     global_batch = args.batch_size * world_size
     lr = args.lr * global_batch / 256  # linear scaling rule
 
-    model = build_model(args.pretrained).to(device, memory_format=memory_format)
+    model = build_model(args.pretrained, pooling=args.pooling).to(device, memory_format=memory_format)
     optimizer = torch.optim.SGD(model.parameters(), lr=lr, momentum=args.momentum, weight_decay=args.weight_decay)
     warmup = min(args.warmup_steps, total_steps // 5)
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, warmup_cosine(warmup, total_steps))
@@ -212,6 +239,9 @@ def main():
     start_epoch, step, best_top1 = 0, 0, 0.0
     if last_path.exists():
         ckpt = torch.load(last_path, map_location=device)
+        saved_pooling = ckpt.get("args", {}).get("pooling", "global")
+        if saved_pooling != args.pooling:
+            raise ValueError(f"{last_path} uses {saved_pooling} pooling, requested {args.pooling}. Use a fresh run directory.")
         model.load_state_dict(ckpt["model"])
         optimizer.load_state_dict(ckpt["optimizer"])
         scheduler.load_state_dict(ckpt["scheduler"])
@@ -220,7 +250,7 @@ def main():
         log(f"Resumed from {last_path}: epoch {start_epoch}/{args.epochs} done, best val top-1 {best_top1:.4f}")
 
     log(f"{world_size} process(es) on {nodes} node(s), {device.type}, {workers} loader workers each, AMP {'on' if amp else 'off'}, "
-        f"channels_last {'on' if args.channels_last else 'off'}")
+        f"channels_last {'on' if args.channels_last else 'off'}, pooling {args.pooling}")
     log(f"train {len(datasets['train'])} / val {len(datasets['val'])} images, {steps_per_epoch} steps/epoch, "
         f"global batch {global_batch}, peak lr {lr:g}, warmup {warmup} steps")
 
