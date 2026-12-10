@@ -1,7 +1,8 @@
 #!/bin/bash
 # Same-pipeline baseline: the Places authors' released ResNet-50 (resnet50_places365.pth.tar, trained on
 # Places365-Standard by CSAILVision/places365) through our src/evaluate.py on our test set, single-crop
-# and 10-crop. Download the weights first (see docs/task6_evaluation.md), then from the repo root:
+# and 10-crop. The class order of its output is fixed on load (src/evaluate.py, flattened_order).
+# Download the weights first (see docs/task6_evaluation.md), then from the repo root:
 #   mkdir -p logs && sbatch slurm/evaluate_places_official.sbatch
 #SBATCH --job-name=places-eval-official
 #SBATCH --account=irahbari_1147
