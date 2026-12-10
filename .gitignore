@@ -20,6 +20,7 @@ Thumbs.db
 
 # Course PDFs and the (copyrighted) Places paper stay local
 docs/*.pdf
+!docs/paper.pdf
 
 # Session handoff notes for Claude
 docs/handoffs/
