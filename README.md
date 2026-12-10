@@ -2,6 +2,8 @@
 
 Scene recognition on Places365-Standard (365 classes, 1.8M images) with PyTorch, trained on USC CARC Discovery.
 
+**Project page:** https://khriis-k.github.io/places_image_classification/ · [Paper (PDF)](https://khriis-k.github.io/places_image_classification/paper.pdf) · [Slides (PDF)](slides/slides.pdf)
+
 ## Layout
 
 | Path | Contents |
@@ -9,7 +11,7 @@ Scene recognition on Places365-Standard (365 classes, 1.8M images) with PyTorch,
 | `src/` | Python: data loading, models, training, evaluation |
 | `slurm/` | Slurm batch scripts for CARC |
 | `scripts/` | One-off setup scripts (data download, env setup) |
-| `docs/` | Assignment, Places paper, written answers per task |
+| `docs/` | Assignment, Places paper, written answers per task; `index.html` and `paper.pdf` are the GitHub Pages site |
 
 The dataset, checkpoints, TensorBoard runs, and logs are **not** in git. They live on CARC (see below).
 
