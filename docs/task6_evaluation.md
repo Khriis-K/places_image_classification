@@ -9,6 +9,8 @@ On the **test set** (the official Places365 validation set: 36,500 images, 100 p
 | **ResNet-50, lr 0.04** (final, `r50_lr0.04`) | 1 | **56.54%** | **86.58%** | 1.642 | 56.70% |
 | **ResNet-50, lr 0.04** (final, `r50_lr0.04`) | 10 | **57.18%** | **87.07%** | 1.622 | — |
 | ResNet-50, lr 0.01 (`r50_1gpu`) | 1 | 56.21% | 86.32% | 1.661 | 56.32% |
+| Places authors' ResNet-50, released weights, our pipeline (Section 5) | 1 | 55.45% | 85.79% | 1.631 | — |
+| Places authors' ResNet-50, released weights, our pipeline (Section 5) | 10 | 56.26% | 86.16% | 1.594 | — |
 | ResNet-152 fine-tuned, paper Table 2 | 10 | 54.74% | 85.08% | — | — |
 
 - **Top-1 accuracy** is the share of images whose highest-scoring class is the correct one. **Top-5 accuracy** counts an image as correct if the right class is anywhere among the model's five highest-scoring guesses.
@@ -101,6 +103,26 @@ Accuracy rises steadily with confidence, and each bin's accuracy is close to its
 ![Per-class accuracy, lr 0.04 vs lr 0.01](figures/task6/compare_runs.png)
 
 Each dot is one class. Dots above the dashed line are classes the lr 0.04 model gets more right. The cloud hugs the line: 174 classes improve, 143 get worse and 48 are unchanged, and most moves are within the ±5-point noise of a 100-image class. The two learning rates produce models with the same strengths and weaknesses; lr 0.04 is slightly better across the board rather than much better on some classes.
+
+## 5. Same-pipeline baseline: the Places authors' released ResNet-50
+
+The comparison with the paper's ResNet-152 above uses published numbers, so it mixes architecture, training recipe, starting weights and framework. As a fairer baseline we ran the Places authors' own trained **ResNet-50** (`resnet50_places365.pth.tar` from the official [CSAILVision/places365](https://github.com/CSAILVision/places365) repo, a torchvision `resnet50` with 365 outputs) through exactly our evaluation code: same 36,500 test images, same preprocessing, same fp16 inference, single-crop and 10-crop. No training. Same architecture as ours, so the gap is recipe + starting weights only.
+
+| ResNet-50 | Crops | Test top-1 | Test top-5 |
+|---|---|---|---|
+| **Ours** (`r50_lr0.04`) | 1 | **56.54%** | **86.58%** |
+| Places authors', released weights | 1 | 55.45% | 85.79% |
+| **Ours** (`r50_lr0.04`) | 10 | **57.18%** | **87.07%** |
+| Places authors', released weights | 10 | 56.26% | 86.16% |
+| *(for reference)* Places authors' Torch ResNet-50, README | 10 | 55.18% | 85.29% |
+| *(for reference)* ResNet-152 fine-tuned, paper Table 2 | 10 | 54.74% | 85.08% |
+
+- **Ours is ahead by about 1 point** top-1 (+1.09 single-crop, +0.92 10-crop) and 0.8–0.9 points top-5, under identical evaluation. That is smaller than the 2.4-point gap against the paper's ResNet-152, so part of that gap came from comparing across pipelines; the rest holds up. We did not run a McNemar test on this pair (the `.npz` files are on CARC); for scale, the 0.33-point lr 0.04 vs lr 0.01 gap was already significant (p = 0.04) on this test set.
+- **Preprocessing matches.** The authors' script resizes to 256×256, center-crops 224 and normalizes with ImageNet mean/std. Our test images (`val_256`) are already 256×256, so both resizes are no-ops and the crops are identical.
+- **Sanity checks.** The checkpoint stores its own validation top-1 from training, 55.57%; our single-crop number for it is 55.45%. Its 10-crop 56.26% / 86.16% is close to the README's 55.18% / 85.29%, which is for the authors' earlier Torch ResNet-50, a separately trained model, so we expect close rather than equal.
+- **The released model's output order differs from the official class list for 5 classes.** Our first run gave 54.63% / 84.94% (single) and 55.44% / 85.29% (10-crop), with five classes at 0–3% whose images went around closed cycles (`desert_road` → `desert/sand` → `desert/vegetation` → `desert_road`, 70–78% each; `field_road` ↔ `field/wild`). This is exactly what happens if the model was trained on class folders named with `/` replaced by `_` and sorted (torchvision `ImageFolder`): `desert_road` sorts before `desert_sand` but after `desert/vegetation` in the official list. That rule, applied to the class names alone, predicts these five classes and no others; `src/evaluate.py --places-official` reorders the classifier's rows on load (`flattened_order`), and `--keep-class-order` reproduces the as-released numbers. The official `categories_places365.txt` is byte-identical to the file our labels come from, so the authors' own demo script mislabels these five classes too.
+
+How to rerun: download the weights (`http://places2.csail.mit.edu/models_places365/resnet50_places365.pth.tar`, ~95 MB) to `/scratch1/$USER/places_official/`, then `sbatch slurm/evaluate_places_official.sbatch` (~5 min on one V100). Output: `logs/task6/places_official_r50{,_10crop}.npz` (as-released runs kept as `*_as_released.npz`).
 
 ## Limitations
 
