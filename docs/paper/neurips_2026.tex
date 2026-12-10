@@ -1,0 +1,356 @@
+\documentclass{article}
+
+\usepackage[preprint]{neurips_2026}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+
+\title{An Optimized Approach to Places365 Scene Classification}
+
+\author{
+  Halas Graden, Christopher Kuizon, Ashley Zapata Minero, Naaz Vemmerath Kulangara \\
+  University of Southern California
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+We train a convolutional network to answer ``what kind of place is this?'' for a single photograph, using the Places365-Standard dataset (1.8M images, 365 scene categories) and the GPUs of USC's CARC Discovery cluster. We fine-tune an ImageNet-pretrained ResNet-50 in PyTorch and reach 56.5\% top-1 and 86.6\% top-5 accuracy on the official Places365 validation set (57.2\% / 87.1\% with 10-crop averaging). Run through our exact evaluation pipeline, the Places authors' released ResNet-50 scores about one point lower, so the gain comes from our training recipe rather than the architecture. Most remaining errors fall between closely related scenes, and an occlusion test shows that the regions Grad-CAM highlights are the ones the model relies on. On the systems side, mixed precision and a channels-last memory layout make training $3.1\times$ faster on one V100 with no change in accuracy. Distributed data-parallel training on 8 GPUs across 4 nodes cuts a 10-epoch run from 4~h~25~min to 37~min ($7.2\times$, 90\% parallel efficiency), again at the same accuracy.
+\end{abstract}
+
+\section{Introduction}
+
+We want to answer the question ``What kind of place is this?'' from a single photograph. Scene recognition is a different task from object recognition (CIFAR-100, ImageNet). An object classifier labels the most prominent thing in an image, but a scene classifier has to use the whole image: its spatial layout, surfaces, lighting, and the set of objects that appear together. For example, a kitchen and a restaurant kitchen contain almost the same objects (stoves, counters, cabinets), and an airport terminal and a train station platform look very similar. Telling them apart requires global context rather than a single object.
+
+Our goal is to train a deep convolutional neural network in PyTorch~\citep{paszke2019pytorch} that classifies a $256 \times 256$ RGB photo into one of 365 scene categories, such as indoor (bedroom, library, operating room), natural (forest path, glacier, coast), and urban (street, skyscraper, gas station). We report top-1 and top-5 accuracy. Top-5 matters because scene labels are often ambiguous: one image can reasonably be called a park, a botanical garden, or a picnic area.
+
+Accurate scene recognition is useful in many applications:
+\begin{itemize}
+    \item \textbf{Robotics and autonomous navigation:} a robot or vehicle needs to know whether it is in a corridor, a parking garage, or on a highway before it can act appropriately.
+    \item \textbf{Photo organization and search:} automatically tagging personal and stock photo libraries by location type.
+    \item \textbf{Context for other vision tasks:} the scene is a strong prior for object detection (``a boat is more likely at a harbor than in a bedroom'').
+\end{itemize}
+
+The task also suits this course's focus on high-performance computing. At 1.8 million images ($\sim$26~GB), the dataset is large enough that single-GPU training takes hours and data loading becomes a real bottleneck. That makes it a meaningful workload for distributed training, scaling, and profiling experiments.
+
+Our contributions are:
+\begin{itemize}
+    \item A fine-tuned ResNet-50 that reaches 56.5\% top-1 / 86.6\% top-5 on the 36,500-image Places365 validation set. It is about one point better than the authors' released ResNet-50 evaluated with the same code, and better than the published ResNet-152 (Section~\ref{sec:accuracy}).
+    \item An error analysis showing that most mistakes fall between closely related scenes, and a Grad-CAM occlusion test showing that the model relies on the regions Grad-CAM highlights (Sections~\ref{sec:errors} and~\ref{sec:gradcam}).
+    \item A $3.1\times$ single-GPU training speedup from mixed precision and memory layout, and near-linear scaling to 8 GPUs on 4 nodes with no loss of accuracy (Sections~\ref{sec:scaling} and~\ref{sec:profiling}).
+\end{itemize}
+
+\section{Dataset}
+\label{sec:dataset}
+
+We use \textbf{Places365-Standard}~\citep{zhou2017places}, a subset of the MIT CSAIL Places database, in the release where every image has been resized to $256 \times 256$ pixels. It contains 1,803,460 training images in 365 scene categories. Classes have between 3,068 (\textit{dressing\_room}) and 5,000 images, and 339 of the 365 classes have the maximum of 5,000. All images are RGB JPEGs; the archive is about 26~GB. The official validation set has 100 images per class (36,500 total), and the official test set has 900 per class with withheld labels. We counted the images in every class directory and confirmed that the totals and per-class range match the published statistics. Figure~\ref{fig:samples} shows one random image from each of 32 random classes.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.7\linewidth]{dataset_samples.png}
+    \caption{One random training image from each of 32 random classes. Several classes differ only in detail: \textit{market/indoor}, \textit{general\_store/indoor}, \textit{supermarket} and \textit{delicatessen} all show shelves of goods.}
+    \label{fig:samples}
+\end{figure}
+
+\paragraph{Splits.} Because the official test labels are not public, we build our own three-way split (Table~\ref{tab:dataset_splits}). The official validation set becomes our test set and is used only once, for the final evaluation in Section~\ref{sec:results}. We hold out 5\% of each training class as a validation set for model selection. The split is stratified, so both parts keep the original class proportions, and reproducible, using a fixed random seed. We chose 95/5 instead of the common 80/20 because of the dataset's size: 5\% still gives $\sim$90k validation images, which measure accuracy to about $\pm0.3$ percentage points, while keeping $\sim$1.7M images for training and keeping per-epoch validation fast. For comparison, ImageNet's validation set is $\sim$4\% of its training set.
+
+\begin{table}[t]
+    \centering
+    \caption{Our training, validation, and test splits.}
+    \label{tab:dataset_splits}
+    \begin{tabular}{llrr}
+        \toprule
+        \textbf{Split} & \textbf{Source} & \textbf{Images} & \textbf{Per class} \\
+        \midrule
+        Train & 95\% of official training set & 1,713,290 & 2,915--4,750 \\
+        Validation & 5\% of official training set & 90,170 & 153--250 (mean 247) \\
+        Test & Official validation set & 36,500 & 100 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\paragraph{Label quality and class overlap.} Places365 labels were collected in several rounds of human annotation~\citep{zhou2017places}. Candidate images came from search engines and were verified by Amazon Mechanical Turk workers, with control images used to filter out unreliable annotators. A later round targeted pairs of easily confused categories, such as indoor versus outdoor swimming pools, and asked workers to choose between them directly. Even so, many categories overlap: the published fine-tuned ResNet-152 reaches only 54.74\% top-1 but 85.08\% top-5 on the validation set (averaged over 10 crops per image). We therefore expected many of our errors to be between related scenes, and we test this in Section~\ref{sec:errors}.
+
+\paragraph{Class balance.} The training set is only mildly imbalanced: the largest class is about $1.6\times$ the smallest, and 93\% of classes have exactly 5,000 images. We do not resample or reweight the loss, and we check per-class accuracy in Section~\ref{sec:errors}.
+
+\section{Methodology}
+\label{sec:method}
+
+\subsection{Preprocessing and data augmentation}
+
+Every image is already $256 \times 256$ RGB, so no cleaning is needed. During training, each image gets a random crop covering 35--100\% of its area, resized to $224 \times 224$, a random horizontal flip, and random changes of up to 20\% in brightness, contrast, and saturation (Figure~\ref{fig:augment}). We use a larger minimum crop than ImageNet's default of 8\%, because a scene depends on overall context: an 8\% crop of a kitchen may show only a cabinet. We leave hue unchanged because color is informative for scenes (sky, grass, water). Augmentations are applied on the fly, so each epoch sees a different version of every image, which makes it harder for the model to memorize the training set. At validation and test time we take a single $224 \times 224$ center crop. All inputs are normalized with the ImageNet mean and standard deviation, which the pretrained weights expect.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.7\linewidth]{dataset_augmentations.png}
+    \caption{One training image (left) and random augmentations of it: random crop of 35--100\% of the area, horizontal flip, and up to 20\% brightness, contrast, and saturation changes.}
+    \label{fig:augment}
+\end{figure}
+
+\subsection{Data loading}
+
+Our first bottleneck was reading the data, not training the model. Reading directly from CARC's shared network filesystem, a PyTorch \texttt{DataLoader} with 8 worker processes delivered only 399 images/s, too slow to keep one V100 busy. Opening each file cost about 22~ms of network latency, so 8 workers reading files one after another could not go faster no matter how fast the CPUs were. Our fix is to unpack the dataset archive into node-local RAM-backed storage at the start of every job. This is one large sequential read, which a network filesystem handles well, and it takes 69~s. After that, each file read takes 0.03~ms, and the same loader delivers 2,190 images/s ($5.5\times$ faster). It is then limited by JPEG decoding and augmentation on the CPU, which is still well above what one GPU consumes.
+
+\subsection{Model: ResNet-50 with transfer learning}
+
+We use ResNet-50~\citep{he2016resnet}, a 50-layer residual convolutional network, starting from ImageNet-pretrained weights~\citep{deng2009imagenet} (torchvision's \texttt{IMAGENET1K\_V2}). We replace its final 1,000-class layer with a new layer that scores the 365 scene categories, and we fine-tune \emph{every} layer; no layers are frozen. The pretrained early layers already detect edges, textures, and object parts, and fine-tuning lets the whole network adapt those features to cues such as shelves, aisles, and their layout. We chose ResNet-50 over the deeper ResNet-152 because the published Places365 results put both near 55\% top-1~\citep{zhou2017places}, while ResNet-50 needs roughly one-third of the computation per image (about 4.1 vs.\ 11.5 GFLOPs). That made repeated training runs and the scaling study affordable within our GPU budget.
+
+\subsection{Training setup}
+
+We train with SGD (momentum 0.9, weight decay $10^{-4}$) and a batch of 256 images per GPU for 10 epochs. The learning rate rises linearly over the first 500 steps (warmup), which protects the pretrained weights from large early updates, and then decays to zero on a cosine schedule~\citep{loshchilov2017sgdr}. The loss is cross-entropy with label smoothing of 0.1~\citep{szegedy2016rethinking}: the target for the true class becomes 0.9 instead of 1.0, which discourages overconfident predictions when classes overlap. We train in fp16 automatic mixed precision (AMP)~\citep{micikevicius2018mixed} with channels-last memory layout (Section~\ref{sec:profiling}). Each job checkpoints every epoch and requeues itself before its time limit, so interrupted runs resume where they stopped.
+
+\paragraph{Learning-rate sweep.} The learning rate matters most when fine-tuning: too small and the model learns slowly; too large and it overwrites what the pretrained weights know. We swept 0.005 to 0.08, doubling each time, with 3-epoch runs and everything else fixed (Table~\ref{tab:lr_sweep}). We decided the stopping rule in advance: if 0.08 was not at least $\sim$0.5 points better than 0.04, we would stop. It was slightly worse, so we chose 0.04. At 0.08, accuracy after the first epoch was 4 points behind every other rate, a sign that large early steps overwrite the ImageNet features.
+
+\begin{table}[t]
+    \centering
+    \caption{Learning-rate sweep, 3-epoch runs, on our validation set.}
+    \label{tab:lr_sweep}
+    \begin{tabular}{lccccc}
+        \toprule
+        \textbf{Learning rate} & 0.005 & 0.01 & 0.02 & \textbf{0.04} & 0.08 \\
+        \midrule
+        Epoch 1 top-1 (\%) & 51.19 & 52.20 & 52.21 & 51.03 & 47.08 \\
+        Epoch 3 top-1 (\%) & 53.28 & 54.51 & 55.21 & \textbf{55.67} & 55.58 \\
+        Epoch 3 top-5 (\%) & 84.39 & 85.22 & 85.68 & \textbf{85.92} & 85.80 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\subsection{Distributed data-parallel training}
+
+To scale beyond one GPU we use PyTorch Distributed Data Parallel (DDP)~\citep{li2020pytorchdistributed}. Each GPU runs its own process with a full copy of the model and trains on a disjoint share of each epoch's images. After every backward pass the GPUs average their gradients with an all-reduce, implemented by NVIDIA's NCCL library, so all copies apply the same update and stay identical. DDP sends gradients in buckets while the backward pass is still running, which hides part of the communication. GPUs on the same node communicate over PCIe; across nodes, traffic goes over 56~Gb/s InfiniBand. Each node unpacks its own copy of the dataset into local memory.
+
+We keep the batch at 256 images per GPU, so each GPU stays as busy as in the single-GPU run, and the global batch grows with the number of GPUs (512, 1,024, and 2,048 on 2, 4, and 8 GPUs). With fewer, larger steps, we scale the learning rate linearly with the global batch~\citep{goyal2017accurate}: 0.04 per 256 images becomes 0.32 on 8 GPUs. Everything else is unchanged. We ran 1, 2, 4, and 8 GPUs, with 2 V100s per node.
+
+\subsection{Evaluation protocol}
+
+We evaluate the final model once on the test set. \emph{Single-crop} scores one $224 \times 224$ center crop per image, as during validation. \emph{10-crop} scores the four corner crops and the center crop plus their mirror images, and averages the ten predictions; this is the protocol behind the published Places365 numbers~\citep{zhou2017places}. To compare two models on the same images we use McNemar's test, which counts the images that only one of the two models gets right. For explainability we use Grad-CAM~\citep{selvaraju2017gradcam}, which combines the gradients and feature maps of the last convolutional block into a heat map of the regions that most influence a chosen class.
+
+\section{Results}
+\label{sec:results}
+
+\subsection{Training}
+
+Figure~\ref{fig:curves} shows validation and training accuracy for the 10-epoch runs at learning rates 0.04 and 0.01. Validation accuracy rose every epoch, and final training accuracy is only 3.6 points above validation accuracy (measured on augmented images with label smoothing), so the model is not overfitting. The higher rate starts behind and overtakes the lower one only in epoch 9, once the cosine schedule has lowered it. It finishes at 56.70\% top-1 / 86.65\% top-5, against 56.32\% / 86.28\% for 0.01. The gap at 10 epochs (0.38 points) is a third of the gap in the 3-epoch sweep (1.16 points): short sweeps overstate the benefit of a higher learning rate, because a longer run gives the lower rate time to catch up.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.9\linewidth]{training_curves.png}
+    \caption{Top-1 (left, training and validation) and validation top-5 (right) accuracy per epoch for learning rates 0.04 and 0.01, on one V100.}
+    \label{fig:curves}
+\end{figure}
+
+\subsection{Test accuracy and baselines}
+\label{sec:accuracy}
+
+Table~\ref{tab:test} gives test-set results. Our final model reaches 56.54\% top-1 / 86.58\% top-5 with one center crop, within 0.2 points of its validation score, so the validation set was a reliable guide and we did not overfit to it. With 10-crop averaging it reaches 57.18\% / 87.07\%.
+
+\begin{table}[t]
+    \centering
+    \caption{Top-1 / top-5 accuracy on the test set (the official Places365 validation set, 36,500 images). Rows marked ``our pipeline'' were evaluated with our code on the same images; the last row is the number published in~\citet{zhou2017places}.}
+    \label{tab:test}
+    \begin{tabular}{lccc}
+        \toprule
+        \textbf{Model} & \textbf{Crops} & \textbf{Top-1 (\%)} & \textbf{Top-5 (\%)} \\
+        \midrule
+        Ours, ResNet-50, lr 0.04 & 1 & \textbf{56.54} & \textbf{86.58} \\
+        Ours, ResNet-50, lr 0.04 & 10 & \textbf{57.18} & \textbf{87.07} \\
+        Ours, ResNet-50, lr 0.01 & 1 & 56.21 & 86.32 \\
+        Places authors' ResNet-50, released weights, our pipeline & 1 & 55.45 & 85.79 \\
+        Places authors' ResNet-50, released weights, our pipeline & 10 & 56.26 & 86.16 \\
+        ResNet-152 fine-tuned, published & 10 & 54.74 & 85.08 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\paragraph{A fair baseline.} Our model beats the published ResNet-152 by 2.4 points top-1, but that comparison mixes architecture, training recipe, starting weights, and software framework, so it cannot tell us where the gain comes from. To separate these, we ran the Places authors' own trained ResNet-50, released with the dataset, through our exact evaluation pipeline: the same 36,500 images, preprocessing, and inference code. It reaches 55.45\% top-1 single-crop, consistent with the 55.6\% validation accuracy stored in its checkpoint. With the same architecture and evaluation, our model leads by 1.1 points single-crop and 0.9 points with 10 crops. The advantage is smaller than the 2.4-point gap to ResNet-152, so part of that gap came from comparing across pipelines, but it remains. We attribute it to our training recipe (label smoothing, warmup and cosine schedule) and to stronger ImageNet starting weights rather than to the network itself. We did not run a significance test for this pair. While setting up this baseline we found that the released model's output order differs from the official class list for five classes (three desert and two field categories); we corrected the order before scoring. Without the correction, the released model scores about 0.8 points lower.
+
+\paragraph{Inference cost.} ResNet-50 needs about one-third of ResNet-152's computation per image, so it is also roughly $3\times$ cheaper at inference. On one V100, our single-crop evaluation of the full 36,500-image test set takes 26~s ($\sim$1,400 images/s). The slow case is 10-crop evaluation: it runs every image through the network ten times and takes 139~s, $5.4\times$ longer, for a gain of 0.6 points top-1. The gain is real (McNemar's test: 964 images fixed vs.\ 733 broken, $p = 2 \times 10^{-8}$), but it is small for the cost. We report 10-crop mainly to match the published protocol. For deployment, single-crop inference is the better trade.
+
+\paragraph{Learning rates on the test set.} The lr 0.04 model also beats the lr 0.01 model on the test set, by 0.33 points (1,794 vs.\ 1,674 images that only one model gets right; McNemar $p = 0.04$). The two models agree on 82\% of their top-1 predictions, and their per-class accuracies are highly correlated (0.98). They learned nearly the same thing.
+
+\subsection{Error analysis}
+\label{sec:errors}
+
+\paragraph{Most mistakes are between related scenes.} When the model is wrong, the correct class is still among its top five guesses for 69\% of those images, which is why top-5 accuracy is 30 points above top-1. Figure~\ref{fig:confusion} shows the 24 classes involved in the most frequent mistakes, grouped by how often the model mixes them up. The groups are pairs or triples of scenes that differ mainly in detail or framing: sports venues (\textit{stadium/football} is labeled \textit{stadium/soccer} 35\% of the time and \textit{football\_field} 32\%), rooms with the same furniture (\textit{classroom} vs.\ \textit{lecture\_room}, \textit{shower} vs.\ \textit{bathroom}), and a part versus the whole (\textit{airfield} vs.\ \textit{runway}, \textit{downtown} vs.\ \textit{skyscraper}). Many of these are mistakes a person could make, and some photos honestly fit both labels.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.52\linewidth]{confusion_top.png}
+    \caption{Confusion among the 24 most-confused classes, as the percentage of each true class's 100 test images. Classes are ordered so that groups the model mixes up sit together on the diagonal.}
+    \label{fig:confusion}
+\end{figure}
+
+\paragraph{Per-class accuracy.} Per-class top-1 accuracy ranges from 2\% to 97\% (median 57\%). With 100 test images per class, each class's accuracy is known only to about $\pm5$ points. The best classes have a distinctive object or layout in almost every photo: \textit{boxing\_ring} (97\%), \textit{cockpit} (95\%), \textit{bamboo\_forest} (94\%). The worst are broad, generic scenes that overlap with many more specific classes: \textit{river} and \textit{building\_facade} (2\%), \textit{mountain} (8\%), \textit{cafeteria} (13\%). The model prefers the more specific label: a snowy mountain becomes \textit{mountain\_snowy}, a building front becomes a courthouse or an embassy. It predicts \textit{river} only 17 times on the whole test set, where an average class is predicted 100 times. The worst classes are not the smallest training classes, so class imbalance is not what limits accuracy, and reweighting would not fix them.
+
+\paragraph{Confidence.} The model's probability for its top guess tracks how often it is right. Images where the model gives its top guess at least 0.8 are correct 91\% of the time, and those below 0.2 are correct 18\% of the time; each probability bin's accuracy lies close to its range. Label smoothing is known to help this kind of calibration, though we did not train a model without it to check.
+
+\subsection{Explainability: Grad-CAM and occlusion}
+\label{sec:gradcam}
+
+We applied Grad-CAM to 10 randomly sampled test images. Figure~\ref{fig:gradcam} shows a typical error: a hotel room predicted as a dorm room (66\% probability; the true class gets 6\%, and it is still in the top five). The heat maps for the predicted and the true class highlight almost the same regions (the bed, the clutter, and the person), which suggests that the two classes share the visual features the model uses.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.9\linewidth]{gradcam_example.png}
+    \caption{Grad-CAM for a hotel-room test image predicted as a dorm room. Left: original. Middle: heat map for the predicted class. Right: heat map for the true class. Both highlight similar regions.}
+    \label{fig:gradcam}
+\end{figure}
+
+To test whether the highlighted regions actually matter, we masked part of each image and measured how much the original predicted class's probability dropped. We compared four strategies at 10--40\% occlusion: masking the regions with the highest Grad-CAM relevance, the lowest relevance, random regions (five trials per image per level), and the image center (Figure~\ref{fig:occlusion}). Masking high-relevance regions consistently hurt confidence more than random masking: at 30\% occlusion the drop is about 28 points against 14. Masking low-relevance regions barely changes the prediction. Center masking slightly exceeds high-relevance masking only at 40\%. This supports Grad-CAM's ability to find the regions the model relies on. With only 10 images, it is an exploratory result.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.55\linewidth]{probability_drop.png}
+    \caption{Mean drop in the original predicted-class probability (percentage points) as more of the image is masked, for four masking strategies. 10 test images; random masking averages five trials.}
+    \label{fig:occlusion}
+\end{figure}
+
+\subsection{Scaling to multiple GPUs and nodes}
+\label{sec:scaling}
+
+We trained the same model for the same 10 epochs on 1, 2, 4, and 8 V100s (Table~\ref{tab:scaling}, Figure~\ref{fig:scaling}). Eight GPUs on four nodes finished in 37 minutes instead of 4~h~25~min, a $7.2\times$ speedup at 90\% parallel efficiency (speedup divided by the number of GPUs). Final accuracy did not change: all four runs ended within 0.11 points of 56.7\% top-1, smaller than the $\sim$0.2-point measurement noise of our validation set. The 8-GPU run made $8\times$ fewer optimizer updates and still reached the same accuracy, so the linear scaling rule held at this scale. In mid-training the larger batches fall behind (at epoch 5 the 8-GPU run trails by 2 points) while their learning rate is near its peak, then catch up as the cosine schedule lowers it. The cost is modest: the 8-GPU run used 4.9 GPU-hours against 4.4 on one GPU, 11\% more.
+
+\begin{table}[t]
+    \centering
+    \caption{Strong scaling over 10 epochs. Time is training plus validation; throughput is training images/s, averaged over epochs 2--10.}
+    \label{tab:scaling}
+    \begin{tabular}{ccccccc}
+        \toprule
+        \textbf{GPUs} & \textbf{Nodes} & \textbf{Peak lr} & \textbf{Images/s} & \textbf{Time (min)} & \textbf{Speedup / efficiency} & \textbf{Val top-1 (\%)} \\
+        \midrule
+        1 & 1 & 0.04 & 1,103 & 265.5 & $1.00\times$ / 100\% & 56.70 \\
+        2 & 1 & 0.08 & 2,109 & 139.1 & $1.91\times$ / 95\% & 56.81 \\
+        4 & 2 & 0.16 & 4,122 & 71.6 & $3.71\times$ / 93\% & 56.73 \\
+        8 & 4 & 0.32 & 8,070 & 37.0 & $7.18\times$ / 90\% & 56.75 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.58\linewidth]{scaling.png}\hfill
+    \includegraphics[width=0.40\linewidth]{step_time.png}
+    \caption{Left: speedup and parallel efficiency over one GPU. Right: time per training step in steady state; the orange part is the extra time each step takes with more GPUs.}
+    \label{fig:scaling}
+\end{figure}
+
+\paragraph{Why not $8\times$.} Each GPU does the same work per step in every configuration, which takes 232~ms on one GPU. With more GPUs each step takes slightly longer: 243~ms on 2, 248~ms on 4, and 254~ms on 8 (Figure~\ref{fig:scaling}, right). That extra time is the entire steady-state efficiency loss, and it comes mainly from gradient communication. ResNet-50's gradients are 97~MB per step, and the measured overhead (11--22~ms) matches the time to send them over PCIe and InfiniBand, minus the part DDP overlaps with the backward pass. Every GPU also waits for the slowest one at each all-reduce. Efficiency falls slowly instead of collapsing because, with ring all-reduce, the data each GPU sends levels off at twice the gradient size while its compute per step stays fixed. Finally, some costs do not shrink with more GPUs: the slower first epoch and 2--3 minutes of dataset unpacking and start-up per job. Counting whole jobs, the 8-GPU speedup is about $6.7\times$; the part that does not parallelize limits the speedup, as Amdahl's law predicts.
+
+\subsection{Profiling and optimization}
+\label{sec:profiling}
+
+Our first single-GPU runs were well below NVIDIA's reference throughput for ResNet-50 on a V100, so we profiled training to find the bottleneck (Table~\ref{tab:profiling}). In fp32 the GPU was busy 99.9\% of the time and the training loop waited only 0.19~ms per step for data, so the model's computation, not data loading, limited speed. Two changes fixed it. AMP runs most operations in fp16, which the V100's Tensor Cores process much faster, while keeping numerically sensitive operations in fp32; it cut step time from 729~ms to 346~ms. The Tensor Cores also need \emph{channels-last} memory layout (each pixel's channel values stored together), and PyTorch's default layout forced cuDNN to convert the data around every convolution. Converting the model and inputs to channels-last once cut step time to 232~ms. Together these changes make training 3.0--$3.1\times$ faster at every GPU count.
+
+\begin{table}[t]
+    \centering
+    \caption{Training throughput (images/s) and validation top-1 accuracy (\%) for each optimization, from short profiled runs of 262,144 training images each (about 0.15 epochs). The accuracies are therefore far below those of the full 10-epoch runs, and are meant only for comparing columns within a row.}
+    \label{tab:profiling}
+    \begin{tabular}{lccc}
+        \toprule
+        \textbf{GPUs / nodes} & \textbf{FP32} & \textbf{FP16 AMP} & \textbf{AMP + channels-last} \\
+        \midrule
+        1 / 1 & 351 / 48.53 & 739 / 48.54 & 1,104 / 48.48 \\
+        2 / 1 & 693 / 48.47 & 1,431 / 48.40 & 2,128 / 48.42 \\
+        4 / 2 & 1,381 / 48.17 & 2,840 / 48.15 & 4,207 / 48.17 \\
+        8 / 4 & 2,765 / 47.66 & 5,678 / 47.64 & 8,367 / 47.60 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Within each row, accuracy stays within 0.06 points of the fp32 baseline, so neither optimization costs accuracy. Across rows, accuracy falls with more GPUs only because each run saw the same 262,144 images: that is 1,024 optimizer updates on one GPU but only 128 on eight. The full 10-epoch runs in Table~\ref{tab:scaling} show that this gap closes with longer training. The profiled 8-GPU run reaches $7.58\times$ the one-GPU throughput, higher than the $7.18\times$ in Table~\ref{tab:scaling}. The profiled number is steady-state throughput from a short run, whereas the scaling table times all 10 epochs, including the slower first epoch and validation. The profiler shows NCCL communication kernels taking 34.8~ms per step on each GPU, but most of that time overlaps the backward pass, which is why each step grows by only 13--22~ms.
+
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{Key insights.} First, for this dataset the training recipe mattered more than model size. A ResNet-50 fine-tuned with a modern recipe beats both the authors' ResNet-50 and the published ResNet-152, at a third of ResNet-152's cost per image for training and inference. Second, accuracy on Places365 is limited by overlapping categories more than by the model: errors cluster among related scenes, the hardest classes are generic ones, and top-5 accuracy is 30 points above top-1. Third, keeping the GPUs busy was the key to speed. Moving data into node-local memory removed an I/O bottleneck, and mixed precision plus channels-last tripled throughput at the same accuracy. Fourth, ResNet-50 scales well with data parallelism, because it does a lot of computation per gradient value. Communication grows slowly with GPU count, while each GPU's compute per step stays fixed.
+
+\paragraph{Lessons learned.}
+\begin{itemize}
+    \item \textbf{Measure before optimizing.} We first suspected the data loader of slowing training, but timing each stage separately showed the GPU itself was the bottleneck, which led us to the memory-layout fix.
+    \item \textbf{Shared storage is not built for millions of small files.} Per-file latency, not bandwidth, limited loading. One sequential copy to local memory per job solved it.
+    \item \textbf{Comparisons across pipelines can mislead.} Our advantage over published numbers shrank from 2.4 to about 1 point once we evaluated a comparable model in our own pipeline, and that run also exposed a class-order mismatch in the released model.
+    \item \textbf{Short sweeps overstate gains.} The best learning rate in 3-epoch runs was still best at 10 epochs, but by a third of the margin.
+    \item \textbf{Plan for failures.} Storage outages crashed four of our sweep jobs. Per-epoch checkpoints, automatic requeueing, and retried saves made later runs robust to them.
+\end{itemize}
+
+\paragraph{Negative result.} We also tried giving the classifier some spatial layout information by pooling the top and bottom halves of the final feature map separately, in addition to the usual whole-image average. Across three runs it gained only 0.09 points top-1, within noise, and trained about 1\% slower.
+
+\paragraph{Limitations.} Each training configuration was run once, so we cannot measure run-to-run variation; we rely instead on test-set size and McNemar's test where we compare models. Top-1 accuracy counts a photo that fits two labels as wrong, which understates the model's usefulness. The explainability results use only 10 images. All evaluation ran in fp16 mixed precision, and we did not compare against fp32 inference.
+
+\section{Conclusion and Future Work}
+\label{sec:conclusion}
+
+We fine-tuned an ImageNet-pretrained ResNet-50 on Places365-Standard and reached 56.5\% top-1 / 86.6\% top-5 (57.2\% / 87.1\% with 10 crops) on the official validation set. Under identical evaluation this is about one point better than the authors' released ResNet-50, and it is above the published ResNet-152. Most remaining errors are between scenes that are genuinely hard to tell apart, and occlusion tests show that the model relies on the regions Grad-CAM highlights. On the systems side, node-local data staging, mixed precision, and channels-last layout tripled single-GPU throughput, and data-parallel training scaled to 8 GPUs on 4 nodes at 90\% efficiency with no change in accuracy.
+
+Additional work could include:
+\begin{itemize}
+    \item \textbf{Cheaper test-time augmentation:} averaging only the center crop and its mirror image may keep most of 10-crop's gain at a fifth of its cost.
+    \item \textbf{A larger, stratified explainability study,} covering many images per class, to confirm the occlusion results.
+    \item \textbf{Fair architecture comparisons:} training ResNet-152 or a Vision Transformer with our recipe and pipeline, to measure the effect of architecture on its own.
+    \item \textbf{Evaluation that accounts for overlapping labels,} such as hierarchical or multi-label scoring.
+    \item \textbf{Further scaling:} more than 8 GPUs, where the linear scaling rule may need longer warmup, GPUDirect RDMA between nodes, and GPU-side JPEG decoding to relieve the CPUs.
+    \item \textbf{Repeated runs with different seeds,} to measure run-to-run variation directly.
+\end{itemize}
+
+\begin{thebibliography}{10}
+
+\bibitem[Deng et~al.(2009)]{deng2009imagenet}
+J.~Deng, W.~Dong, R.~Socher, L.-J. Li, K.~Li, and L.~Fei-Fei.
+\newblock ImageNet: A large-scale hierarchical image database.
+\newblock In \emph{CVPR}, 2009.
+
+\bibitem[Goyal et~al.(2017)]{goyal2017accurate}
+P.~Goyal, P.~Doll{\'a}r, R.~Girshick, P.~Noordhuis, L.~Wesolowski, A.~Kyrola, A.~Tulloch, Y.~Jia, and K.~He.
+\newblock Accurate, large minibatch {SGD}: Training {ImageNet} in 1 hour.
+\newblock \emph{arXiv:1706.02677}, 2017.
+
+\bibitem[He et~al.(2016)]{he2016resnet}
+K.~He, X.~Zhang, S.~Ren, and J.~Sun.
+\newblock Deep residual learning for image recognition.
+\newblock In \emph{CVPR}, 2016.
+
+\bibitem[Li et~al.(2020)]{li2020pytorchdistributed}
+S.~Li, Y.~Zhao, R.~Varma, O.~Salpekar, P.~Noordhuis, T.~Li, A.~Paszke, J.~Smith, B.~Vaughan, P.~Damania, and S.~Chintala.
+\newblock {PyTorch} distributed: Experiences on accelerating data parallel training.
+\newblock \emph{Proceedings of the VLDB Endowment}, 13(12), 2020.
+
+\bibitem[Loshchilov and Hutter(2017)]{loshchilov2017sgdr}
+I.~Loshchilov and F.~Hutter.
+\newblock {SGDR}: Stochastic gradient descent with warm restarts.
+\newblock In \emph{ICLR}, 2017.
+
+\bibitem[Micikevicius et~al.(2018)]{micikevicius2018mixed}
+P.~Micikevicius, S.~Narang, J.~Alben, G.~Diamos, E.~Elsen, D.~Garcia, B.~Ginsburg, M.~Houston, O.~Kuchaiev, G.~Venkatesh, and H.~Wu.
+\newblock Mixed precision training.
+\newblock In \emph{ICLR}, 2018.
+
+\bibitem[Paszke et~al.(2019)]{paszke2019pytorch}
+A.~Paszke, S.~Gross, F.~Massa, A.~Lerer, J.~Bradbury, G.~Chanan, et~al.
+\newblock {PyTorch}: An imperative style, high-performance deep learning library.
+\newblock In \emph{NeurIPS}, 2019.
+
+\bibitem[Selvaraju et~al.(2017)]{selvaraju2017gradcam}
+R.~R. Selvaraju, M.~Cogswell, A.~Das, R.~Vedantam, D.~Parikh, and D.~Batra.
+\newblock Grad-{CAM}: Visual explanations from deep networks via gradient-based localization.
+\newblock In \emph{ICCV}, 2017.
+
+\bibitem[Szegedy et~al.(2016)]{szegedy2016rethinking}
+C.~Szegedy, V.~Vanhoucke, S.~Ioffe, J.~Shlens, and Z.~Wojna.
+\newblock Rethinking the {Inception} architecture for computer vision.
+\newblock In \emph{CVPR}, 2016.
+
+\bibitem[Zhou et~al.(2017)]{zhou2017places}
+B.~Zhou, A.~Lapedriza, A.~Khosla, A.~Oliva, and A.~Torralba.
+\newblock Places: A 10 million image database for scene recognition.
+\newblock \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence}, 40(6):1452--1464, 2017.
+
+\end{thebibliography}
+
+\end{document}
