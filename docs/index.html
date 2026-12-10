@@ -334,7 +334,9 @@
       <p>
         We masked parts of each image and measured how much the model's confidence dropped. Hiding the
         regions Grad-CAM marks as important hurt about twice as much as hiding random regions (about 28
-        vs. 14 points at 30% masked). Hiding the unimportant regions barely changed anything.
+        vs. 14 points at 30% masked), on average though not for every image. Hiding the unimportant
+        regions barely changed anything. A plain mask over the image center was nearly as damaging, so
+        part of what Grad-CAM finds may simply be the middle of the photo.
       </p>
       <p class="muted">Based on 10 images, so treat it as exploratory.</p>
     </div>
