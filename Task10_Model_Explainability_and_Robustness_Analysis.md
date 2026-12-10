@@ -157,7 +157,7 @@ Top-1 accuracy measures whether the model's highest-ranked prediction matches th
 
 Top-5 accuracy measures whether the ground-truth category appears among the model's five highest-ranked predictions.
 
-These values were retrieved from the trained checkpoint and should be distinguished from the accuracy measured on my 10-image sample.
+These values were retrieved from the trained checkpoint and refer to the internal validation split, not the 10-image sample or the official validation set used as the team test set. The final paper reports 56.54% top-1 and 86.58% top-5 on the full test set with single-crop evaluation (Table 3, p. 5).
 
 ---
 
@@ -994,7 +994,7 @@ Calculation:
 
 Total = 330 prediction records.
 
-This assumes that all 10 images have valid Grad-CAM heatmaps.
+The actual CSV files confirm all 10 images completed the robustness experiment, with 330 prediction records and no skipped images.
 
 #### Why Average Random Masking Results Within Each Image?
 
@@ -1031,25 +1031,48 @@ The 330 records represent repeated measurements under different experimental con
 
 ### Grad-CAM Experiment — Actual Results
 
-To be completed after running `gradcam_test.py` on all 10 sample images.
+The completed team report (Section 4.4, p. 7) confirms that Grad-CAM was applied to 10 randomly sampled test images. The exact measurements in `gradcam_summary.csv` and `gradcam_results.csv` confirm that all 10 images were analyzed and both predicted-class and ground-truth-class heatmaps were valid for every image.
 
 #### Sample Evaluation Results
 
 | Metric | Result |
-|---|---|
-| Number of images analyzed | Pending |
-| Top-1 accuracy | Pending |
-| Top-5 accuracy | Pending |
-| Valid predicted class heatmaps | Pending |
-| Valid ground-truth class heatmaps | Pending |
+|---|---:|
+| Number of images analyzed | 10 |
+| Top-1 accuracy | 60% (6/10) |
+| Top-5 accuracy | 80% (8/10) |
+| Valid predicted class heatmaps | 10/10 (100%) |
+| Valid ground-truth class heatmaps | 10/10 (100%) |
+| Invalid predicted or ground-truth class heatmaps | 0 |
 
-#### Questions to Investigate
+The results contain 20 valid heatmap evaluations (10 for each target-class role); for correctly classified images, the predicted and ground-truth target classes coincide. Validity indicates that the heatmaps passed the script's checks; it does not establish the correctness of their spatial explanations.
 
-* Do correctly classified images highlight recognizable scene-specific features?
-* Do incorrectly classified images highlight features shared by the predicted and actual categories?
-* Are there images where the model appears to rely on background information?
-* Are the incorrect predictions semantically related to the actual categories?
-* Are there images where the predicted and ground-truth heatmaps highlight noticeably different regions?
+Cross-checking `gradcam_results.csv` against the unmasked rows in `robustness_results.csv` confirms exact agreement for all 10 image filenames, actual and predicted categories, predicted-class confidence, actual-class probability, and top-1 and top-5 correctness. This verifies that both experiments used consistent baseline predictions for the same sample.
+
+#### Baseline Classification Observations
+
+| Image ID | Actual Scene | Predicted Scene | Predicted Confidence | Ground-Truth Probability | Ground-Truth Rank | Top-1 Correct | Top-5 Correct |
+|---|---|---|---:|---:|---|---|---|
+| 00000454 | /h/hotel_room | /d/dorm_room | 66.48% | 6.23% | 3 | No | Yes |
+| 00001792 | /c/computer_room | /c/computer_room | 52.68% | 52.68% | 1 | Yes | Yes |
+| 00001998 | /b/basketball_court/indoor | /b/basketball_court/indoor | 86.42% | 86.42% | 1 | Yes | Yes |
+| 00006671 | /s/server_room | /g/garage/indoor | 12.93% | 10.49% | 5 | No | Yes |
+| 00014832 | /m/mansion | /b/building_facade | 18.68% | 3.35% | Outside top 5 | No | No |
+| 00020307 | /r/ruin | /r/ruin | 51.54% | 51.54% | 1 | Yes | Yes |
+| 00027609 | /r/river | /b/bridge | 42.16% | 1.03% | Outside top 5 | No | No |
+| 00027612 | /p/pagoda | /p/pagoda | 53.94% | 53.94% | 1 | Yes | Yes |
+| 00030234 | /b/bridge | /b/bridge | 59.38% | 59.38% | 1 | Yes | Yes |
+| 00031482 | /w/water_tower | /w/water_tower | 88.98% | 88.98% | 1 | Yes | Yes |
+
+Four images were incorrectly classified at top-1. Two still included the ground-truth class in their top-five predictions: hotel room at rank 3 and server room at rank 5. Several errors involve related scene content, including hotel room versus dorm room, mansion versus building facade, and river versus bridge. This is consistent with scene categories sharing visual features, but prediction labels alone cannot establish which features the model used.
+
+#### Individual Prediction Observations
+
+* The hotel room image was classified as a dorm room with 66.48% confidence, while the actual hotel room category received 6.23% probability (rank 3). This is an example of a relatively confident error among visually related categories.
+* The server room image was classified as an indoor garage with only 12.93% confidence. Its top-five predictions range from 12.93% to 10.49%, suggesting ambiguity among the leading classes. As observed in Section 25, high-relevance masking corrected this prediction at all four mask sizes.
+* The mansion and river images were not classified correctly in the top five. Their actual-class probabilities were 3.35% and 1.03%, respectively.
+* The strongest correct predictions were water tower (88.98%) and indoor basketball court (86.42%).
+
+The numerical results confirm heatmap validity, but the predicted- and ground-truth-class Grad-CAM figures are needed to assess whether the highlighted regions correspond to recognizable scene-specific objects, contextual information, or different regions for the two target classes.
 
 #### Relevant Output Files
 
@@ -1064,29 +1087,57 @@ To be completed after running `gradcam_test.py` on all 10 sample images.
 
 ### Robustness Experiment — Actual Results
 
-To be completed after running `robustness_test.py` on all 10 sample images.
+The completed team report (Section 4.4 and Figure 6, p. 7) reports the occlusion experiment on 10 test images. The uploaded CSV files now provide the exact underlying measurements (rounded to two decimal places below). All 10 images completed the experiment, and `skipped_images.csv` contains no skipped-image records.
 
 #### Mean Original Class Probability Drop
 
 | Mask Size | High Relevance | Low Relevance | Random | Center |
-|---|---|---|---|---|
-| 10% | Pending | Pending | Pending | Pending |
-| 20% | Pending | Pending | Pending | Pending |
-| 30% | Pending | Pending | Pending | Pending |
-| 40% | Pending | Pending | Pending | Pending |
+|---|---:|---:|---:|---:|
+| 10% | 6.42 | -0.55 | 1.69 | 3.05 |
+| 20% | 16.75 | -2.26 | 7.03 | 10.38 |
+| 30% | 27.85 | -0.88 | 14.13 | 24.14 |
+| 40% | 31.23 | 3.08 | 26.37 | 32.32 |
 
-All probability drops should be reported in percentage points.
+All probability drops are in percentage points (pp). The original predicted class is fixed to the unmasked top-1 prediction, even if that prediction was incorrect. Negative values indicate an increase in that class's probability following masking.
 
-#### Questions to Investigate
+At 30% occlusion, high-relevance masking produces a 27.85 pp mean drop, compared with 14.13 pp for random masking (approximately 1.97 times as large), and a 0.88 pp increase under low-relevance masking. At 40%, center masking produces a slightly larger drop than high-relevance masking (32.32 versus 31.23 pp).
 
-* Does high-relevance masking produce larger probability drops than random masking?
-* Does high-relevance masking produce larger probability drops than low-relevance masking?
-* Does Grad-CAM-based masking outperform center masking in reducing the original predicted class probability?
-* Does increasing the mask size generally increase the probability drop?
-* How does masking affect top-1 and top-5 accuracy?
-* Are there cases where masking improves an originally incorrect prediction?
-* Are there cases where probability drop is negative?
-* Are there noticeable differences between correctly and incorrectly classified images?
+#### Classification Accuracy After Masking
+
+Baseline top-1 accuracy is 60%, and baseline top-5 accuracy is 80%.
+
+**Top-1 accuracy**
+
+| Mask Size | High Relevance | Low Relevance | Random | Center |
+|---|---:|---:|---:|---:|
+| 10% | 60% | 60% | 66% | 60% |
+| 20% | 50% | 70% | 58% | 50% |
+| 30% | 30% | 60% | 50% | 50% |
+| 40% | 30% | 50% | 40% | 30% |
+
+**Top-5 accuracy**
+
+| Mask Size | High Relevance | Low Relevance | Random | Center |
+|---|---:|---:|---:|---:|
+| 10% | 90% | 70% | 84% | 90% |
+| 20% | 70% | 80% | 78% | 70% |
+| 30% | 60% | 70% | 72% | 70% |
+| 40% | 60% | 70% | 70% | 70% |
+
+The random strategy values average five trials per image before aggregating across the 10 images; percentages such as 66% therefore do not mean that 6.6 distinct images were classified correctly. The other strategies have one prediction per image and mask size.
+
+High-relevance masking reduces top-1 accuracy to 30% and top-5 accuracy to 60% at both 30% and 40% occlusion. At these mask sizes it also changes the original top-1 prediction for 8 of 10 images. Low-relevance masking at 20% produces 70% top-1 accuracy, compared with the 60% baseline. Small occlusions can occasionally remove distracting information rather than exclusively remove useful information.
+
+#### Individual Image Observations
+
+* Image `Places365_val_00006671.jpg` (server room) was originally misclassified as an indoor garage. High-relevance masking corrected its top-1 prediction at all four mask sizes. Center masking corrected it at 10%, 20%, and 30%; low-relevance masking corrected it at 20%. Random masking corrected it in multiple trials. This illustrates that the original predicted-class relevance can support an incorrect prediction.
+* Image `Places365_val_00000454.jpg` (hotel room) was originally predicted as a dorm room. At 10% low-relevance occlusion, the dorm-room probability increased by 4.63 pp. Masking may therefore increase confidence in an incorrect prediction, not necessarily improve classification.
+* Negative mean probability drops occur for low-relevance masking at 10%, 20%, and 30%. Across the 40 image-by-mask-size combinations per strategy (random trials averaged within image), negative drops occur in 7 high-relevance, 22 low-relevance, 10 random, and 7 center combinations.
+* At 30% high-relevance masking, the six initially correct images have a mean original-class probability drop of 29.66 pp, versus 25.14 pp for the four initially incorrect images. At 40%, the corresponding drops are 31.25 pp and 31.20 pp. These small subgroups do not establish a consistent difference between correct and incorrect predictions.
+
+#### Data Sources and Aggregation
+
+The raw CSV contains 330 prediction records: 10 baseline predictions, 120 high/low/center masked predictions, and 200 random masked predictions. The per-image CSV contains 170 aggregated records (10 baselines and 160 image-strategy-size combinations). The summary contains 17 conditions and the paired comparisons contain 40 image-size rows. All results are descriptive repeated measurements on the same 10 images, not 330 independent samples.
 
 #### Relevant Output Files
 
@@ -1105,16 +1156,29 @@ All probability drops should be reported in percentage points.
 
 ### Evaluating the Hypotheses
 
-To be completed using the actual experimental results.
+The hypotheses are evaluated descriptively using the actual results in `robustness_summary.csv` and within-image contrasts in `paired_comparisons.csv`.
 
 | Hypothesis | Expected Outcome | Actual Outcome |
 |---|---|---|
-| H1 | High-relevance drop > Random drop | Pending |
-| H2 | High-relevance drop > Low-relevance drop | Pending |
-| H3 | High-relevance drop > Center drop | Pending |
-| H4 | Larger masks generally produce larger drops | Pending |
+| H1 | High-relevance drop > Random drop | Supported in the mean at all four sizes |
+| H2 | High-relevance drop > Low-relevance drop | Supported in the mean at all four sizes |
+| H3 | High-relevance drop > Center drop | Partially supported in the mean at 10%, 20%, and 30%; center exceeds high relevance at 40% |
+| H4 | Larger masks generally produce larger drops | Supported for high-relevance, random, and center mean drops; low-relevance drops are not monotonic |
 
-The hypotheses should be evaluated based on the observed results.
+#### Within-Image Paired Comparisons
+
+Each cell reports the mean high-relevance minus control probability drop in pp, followed by the number of images (out of 10) for which the high-relevance drop is strictly larger.
+
+| Mask Size | High − Random | High − Low | High − Center |
+|---|---:|---:|---:|
+| 10% | 4.73 pp (8/10) | 6.97 pp (8/10) | 3.37 pp (4/10) |
+| 20% | 9.72 pp (10/10) | 19.01 pp (10/10) | 6.37 pp (7/10) |
+| 30% | 13.72 pp (8/10) | 28.74 pp (10/10) | 3.71 pp (4/10) |
+| 40% | 4.86 pp (7/10) | 28.15 pp (9/10) | -1.09 pp (4/10) |
+
+The paired results demonstrate that the mean advantage of high-relevance masking does not occur for every image. At 30% masking, for example, high relevance exceeds center masking on only four images even though its mean drop is larger. At 40%, the high-minus-center mean is −1.09 pp.
+
+Together, H1 and H2 provide descriptive evidence that regions highlighted by Grad-CAM are influential to the original predictions under this masking procedure. H3 demonstrates that a simple center mask can be competitive at larger sizes. H4 holds for three strategy means, but not for low relevance. These observations do not establish statistical significance or generalizability beyond the 10-image sample, nor prove that the model understands the semantic content of the highlighted regions.
 
 If the results contradict a hypothesis, this is still a meaningful finding and should be discussed rather than excluded.
 
@@ -1148,7 +1212,7 @@ The experiments investigate both qualitative and quantitative aspects of model e
 
 The Grad-CAM experiment identifies potentially influential regions, while the robustness experiment evaluates the model's sensitivity to removing those regions.
 
-Together, these experiments provide additional insight into the model's classification behavior, potential limitations, and possible areas of improvement.
+Together, these experiments provide additional insight into the model's classification behavior, potential limitations, and possible areas of improvement. In the 10-image sample, high-relevance masking consistently produced greater mean probability drops than random and low-relevance masking, with a 27.85 pp drop at 30% occlusion compared with 14.13 pp for random masking. Center masking was slightly more disruptive at 40% occlusion. These results complement the team's formal accuracy evaluation and motivate a larger stratified explainability study.
 
 #### Connection to TAC 450 Capstone Requirements
 
