@@ -30,6 +30,8 @@ def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--root", required=True, help="extracted dataset (scripts/extract_data.sh)")
     p.add_argument("--checkpoint", required=True, help="best.pt written by src/train.py")
+    p.add_argument("--places-official", action="store_true",
+                   help="--checkpoint is the Places authors' resnet50_places365.pth.tar (CSAILVision/places365)")
     p.add_argument("--out", required=True, help="directory for <name>.npz")
     p.add_argument("--name", required=True, help="output file name, e.g. r50_lr0.04 or r50_lr0.04_10crop")
     p.add_argument("--split", default="test", choices=["test", "val"])
@@ -51,6 +53,20 @@ class StackCrops:
 
     def __call__(self, crops):
         return torch.stack([self.to_tensor(c) for c in crops])
+
+
+def load_checkpoint(path, places_official, num_classes):
+    """Our best.pt, or the Places authors' released checkpoint: a torchvision resnet50 whose
+    state_dict keys carry DataParallel's 'module.' prefix. Returns the model and a one-line description."""
+    model = build_model(pretrained=False, num_classes=num_classes)
+    if places_official:
+        ckpt = torch.load(path, map_location="cpu", weights_only=True)
+        model.load_state_dict({k.removeprefix("module."): v for k, v in ckpt["state_dict"].items()})
+        return model, ckpt.get("epoch", -1), (f"{path}: Places authors' {ckpt.get('arch', '?')}, "
+                                              f"epoch {ckpt.get('epoch')}, best_prec1 {ckpt.get('best_prec1')}")
+    ckpt = torch.load(path, map_location="cpu")
+    model.load_state_dict(ckpt["model"])
+    return model, ckpt["epoch"], f"{path}: epoch {ckpt['epoch'] + 1}, val top-1 {ckpt['val_top1']:.4f} during training"
 
 
 def ten_crop_transform(image_size=224):
@@ -127,11 +143,9 @@ def main():
                         pin_memory=device.type == "cuda")
     class_names = read_categories(Path(args.root) / "filelists")
 
-    ckpt = torch.load(args.checkpoint, map_location="cpu")
-    model = build_model(pretrained=False, num_classes=len(class_names))
-    model.load_state_dict(ckpt["model"])
+    model, epoch, description = load_checkpoint(args.checkpoint, args.places_official, len(class_names))
     model.to(device, memory_format=memory_format)
-    print(f"{args.checkpoint}: epoch {ckpt['epoch'] + 1}, val top-1 {ckpt['val_top1']:.4f} during training")
+    print(description)
     print(f"{args.split} split, {len(dataset)} images, {'10-crop' if args.ten_crop else 'single-crop'}, "
           f"batch {batch_size}, {workers} workers, {device.type}, AMP {'on' if amp else 'off'}")
 
@@ -150,7 +164,7 @@ def main():
         top5_prob=pred["top5_prob"].astype(np.float32), true_prob=pred["true_prob"].astype(np.float32),
         loss=pred["loss"].astype(np.float32), class_names=np.array(class_names),
         image_paths=np.array([rel for rel, _ in dataset.samples[:len(pred["labels"])]]),
-        checkpoint=args.checkpoint, epoch=ckpt["epoch"], ten_crop=args.ten_crop, split=args.split,
+        checkpoint=args.checkpoint, epoch=epoch, ten_crop=args.ten_crop, split=args.split,
         seconds=seconds,
     )
     print(f"Saved {path}")
