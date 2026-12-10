@@ -21,7 +21,7 @@
 \maketitle
 
 \begin{abstract}
-We train a convolutional network to answer ``what kind of place is this?'' for a single photograph, using the Places365-Standard dataset (1.8M images, 365 scene categories) and the GPUs of USC's CARC Discovery cluster. We fine-tune an ImageNet-pretrained ResNet-50 in PyTorch and reach 56.5\% top-1 and 86.6\% top-5 accuracy on the official Places365 validation set (57.2\% / 87.1\% with 10-crop averaging). Run through our exact evaluation pipeline, the Places authors' released ResNet-50 scores about one point lower, so the gain comes from our training recipe rather than the architecture. Most remaining errors fall between closely related scenes, and an occlusion test shows that the regions Grad-CAM highlights are the ones the model relies on. On the systems side, mixed precision and a channels-last memory layout make training $3.1\times$ faster on one V100 with no change in accuracy. Distributed data-parallel training on 8 GPUs across 4 nodes cuts a 10-epoch run from 4~h~25~min to 37~min ($7.2\times$, 90\% parallel efficiency), again at the same accuracy.
+We train a convolutional network to answer ``what kind of place is this?'' for a single photograph, using the Places365-Standard dataset (1.8M images, 365 scene categories) and the GPUs of USC's CARC Discovery cluster. We fine-tune an ImageNet-pretrained ResNet-50 in PyTorch and reach 56.5\% top-1 and 86.6\% top-5 accuracy on the official Places365 validation set (57.2\% / 87.1\% with 10-crop averaging). Run through our exact evaluation pipeline, the Places authors' released ResNet-50 scores about one point lower, so the gain comes from our training recipe rather than the architecture. Most remaining errors fall between closely related scenes, and an occlusion test suggests that the model relies on the regions Grad-CAM highlights. On the systems side, mixed precision and a channels-last memory layout make training $3.1\times$ faster on one V100 with no change in accuracy. Distributed data-parallel training on 8 GPUs across 4 nodes cuts a 10-epoch run from 4~h~25~min to 37~min ($7.2\times$, 90\% parallel efficiency), again at the same accuracy.
 \end{abstract}
 
 \section{Introduction}
@@ -42,7 +42,7 @@ The task also suits this course's focus on high-performance computing. At 1.8 mi
 Our contributions are:
 \begin{itemize}
     \item A fine-tuned ResNet-50 that reaches 56.5\% top-1 / 86.6\% top-5 on the 36,500-image Places365 validation set. It is about one point better than the authors' released ResNet-50 evaluated with the same code, and better than the published ResNet-152 (Section~\ref{sec:accuracy}).
-    \item An error analysis showing that most mistakes fall between closely related scenes, and a Grad-CAM occlusion test showing that the model relies on the regions Grad-CAM highlights (Sections~\ref{sec:errors} and~\ref{sec:gradcam}).
+    \item An error analysis showing that most mistakes fall between closely related scenes, and a Grad-CAM occlusion test suggesting that the model relies on the regions Grad-CAM highlights (Sections~\ref{sec:errors} and~\ref{sec:gradcam}).
     \item A $3.1\times$ single-GPU training speedup from mixed precision and memory layout, and near-linear scaling to 8 GPUs on 4 nodes with no loss of accuracy (Sections~\ref{sec:scaling} and~\ref{sec:profiling}).
 \end{itemize}
 
@@ -203,7 +203,7 @@ We applied Grad-CAM to 10 randomly sampled test images. Figure~\ref{fig:gradcam}
     \label{fig:gradcam}
 \end{figure}
 
-To test whether the highlighted regions actually matter, we masked part of each image and measured how much the original predicted class's probability dropped. We compared four strategies at 10--40\% occlusion: masking the regions with the highest Grad-CAM relevance, the lowest relevance, random regions (five trials per image per level), and the image center (Figure~\ref{fig:occlusion}). Masking high-relevance regions consistently hurt confidence more than random masking: at 30\% occlusion the drop is about 28 points against 14. Masking low-relevance regions barely changes the prediction. Center masking slightly exceeds high-relevance masking only at 40\%. This supports Grad-CAM's ability to find the regions the model relies on. With only 10 images, it is an exploratory result.
+To test whether the highlighted regions actually matter, we masked part of each image and measured how much the original predicted class's probability dropped. We compared four strategies at 10--40\% occlusion: masking the regions with the highest Grad-CAM relevance, the lowest relevance, random regions (five trials per image per level), and the image center (Figure~\ref{fig:occlusion}). On average, masking high-relevance regions hurt confidence more than random masking (at 30\% occlusion, 28 vs.\ 14 points), though not on every image. Masking low-relevance regions barely changes the prediction, but a plain center mask was nearly as disruptive at 30\% and more so at 40\%. This supports Grad-CAM's ability to find the regions the model relies on, though not clearly beyond the image center. With only 10 images, it is an exploratory result.
 
 \begin{figure}[t]
     \centering
@@ -287,7 +287,7 @@ Within each row, accuracy stays within 0.06 points of the fp32 baseline, so neit
 \section{Conclusion and Future Work}
 \label{sec:conclusion}
 
-We fine-tuned an ImageNet-pretrained ResNet-50 on Places365-Standard and reached 56.5\% top-1 / 86.6\% top-5 (57.2\% / 87.1\% with 10 crops) on the official validation set. Under identical evaluation this is about one point better than the authors' released ResNet-50, and it is above the published ResNet-152. Most remaining errors are between scenes that are genuinely hard to tell apart, and occlusion tests show that the model relies on the regions Grad-CAM highlights. On the systems side, node-local data staging, mixed precision, and channels-last layout tripled single-GPU throughput, and data-parallel training scaled to 8 GPUs on 4 nodes at 90\% efficiency with no change in accuracy.
+We fine-tuned an ImageNet-pretrained ResNet-50 on Places365-Standard and reached 56.5\% top-1 / 86.6\% top-5 (57.2\% / 87.1\% with 10 crops) on the official validation set. Under identical evaluation this is about one point better than the authors' released ResNet-50, and it is above the published ResNet-152. Most remaining errors are between scenes that are genuinely hard to tell apart, and occlusion tests suggest that the model relies on the regions Grad-CAM highlights. On the systems side, node-local data staging, mixed precision, and channels-last layout tripled single-GPU throughput, and data-parallel training scaled to 8 GPUs on 4 nodes at 90\% efficiency with no change in accuracy.
 
 Additional work could include:
 \begin{itemize}
