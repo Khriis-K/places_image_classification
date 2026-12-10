@@ -16,7 +16,7 @@ On the **test set** (the official Places365 validation set: 36,500 images, 100 p
 - **Top-1 accuracy** is the share of images whose highest-scoring class is the correct one. **Top-5 accuracy** counts an image as correct if the right class is anywhere among the model's five highest-scoring guesses.
 - **Single-crop vs 10-crop.** Single-crop scores one 224×224 crop from the center of each image, the same as during training. **10-crop** scores ten crops (the four corners and the center, plus a mirrored copy of each) and averages the ten predictions. The paper reports 10-crop, so the fair comparison is the second row against the last: **our ResNet-50 beats the paper's fine-tuned ResNet-152 by 2.4 points top-1 and 2.0 points top-5**, with a smaller network. The likely reasons are a stronger training recipe (label smoothing, cosine schedule, better ImageNet starting weights; Task 4), not the architecture.
 - **Test agrees with validation.** Test top-1 (56.54%) is within 0.2 points of our held-out validation score (56.70%). We picked the learning rate using validation, so a small drop on fresh data is expected; one this small means the validation set was a reliable guide and we did not overfit to it.
-- **10-crop adds 0.6 points**, less than the 1–2 we expected in Task 3, at 5.4× the cost (139 s vs 26 s on one V100). It helps 191 classes and hurts 110. The gain is real, not noise (a **McNemar test**, which compares two models on the same images by counting the images only one of them gets right, gives p = 2×10⁻⁸: 964 images fixed vs 733 broken).
+- **10-crop adds 0.6 points**, less than the 1–2 we expected in Task 3, at 5.4× the cost (139 s vs 26 s on one V100; both times are our ResNet-50, see Section 6 for ResNet-152). It helps 191 classes and hurts 110. The gain is real, not noise (a **McNemar test**, which compares two models on the same images by counting the images only one of them gets right, gives p = 2×10⁻⁸: 964 images fixed vs 733 broken).
 - **lr 0.04 vs lr 0.01** is a small but real difference on the test set too: +0.33 points (1,794 images only lr 0.04 gets right vs 1,674 only lr 0.01 gets right; McNemar p = 0.04). The two models agree on 82% of their top-1 predictions and their per-class accuracies are almost identical (correlation 0.98; figure below), so they learned nearly the same thing.
 
 Everything below is for the final model, single-crop, unless stated.
@@ -123,6 +123,25 @@ The comparison with the paper's ResNet-152 above uses published numbers, so it m
 - **The released model's output order differs from the official class list for 5 classes.** Our first run gave 54.63% / 84.94% (single) and 55.44% / 85.29% (10-crop), with five classes at 0–3% whose images went around closed cycles (`desert_road` → `desert/sand` → `desert/vegetation` → `desert_road`, 70–78% each; `field_road` ↔ `field/wild`). This is exactly what happens if the model was trained on class folders named with `/` replaced by `_` and sorted (torchvision `ImageFolder`): `desert_road` sorts before `desert_sand` but after `desert/vegetation` in the official list. That rule, applied to the class names alone, predicts these five classes and no others; `src/evaluate.py --places-official` reorders the classifier's rows on load (`flattened_order`), and `--keep-class-order` reproduces the as-released numbers. The official `categories_places365.txt` is byte-identical to the file our labels come from, so the authors' own demo script mislabels these five classes too.
 
 How to rerun: download the weights (`http://places2.csail.mit.edu/models_places365/resnet50_places365.pth.tar`, ~95 MB) to `/scratch1/$USER/places_official/`, then `sbatch slurm/evaluate_places_official.sbatch` (~5 min on one V100). Output: `logs/task6/places_official_r50{,_10crop}.npz` (as-released runs kept as `*_as_released.npz`).
+
+## 6. Inference time: ResNet-50 vs ResNet-152
+
+The 26 s and 139 s above are both **our ResNet-50** (1 crop vs 10 crops). The Places paper reports only ResNet-152's accuracy, not its speed, so we timed both architectures ourselves: `slurm/time_inference.sbatch` runs `src/time_inference.py` on one V100 (job 16003198, node d11-02, Tesla V100-PCIE-32GB). Weights are random (accuracy is irrelevant to speed) and the loop is `src/evaluate.py`'s `predict()` with the same settings: fp16 AMP, channels-last, batch 256 (32 images = 320 crops for 10-crop), 8 workers, data on node-local `$TMPDIR` (extraction not timed).
+
+- **Loop** = wall time of the whole test set (36,500 images) through `predict()`, data loading included: the same definition as the 26 s / 139 s, but measured after 10 warm-up batches so worker start-up and cuDNN autotuning are not counted.
+- **Forward-only** = model forward pass on a batch already on the GPU, scaled to 36,500 images: the GPU-bound limit with no data loading.
+
+| Model | Crops | Loop | Images/s | Forward-only | Images/s (crops/s) |
+|---|---|---|---|---|---|
+| ResNet-50 | 1 | 14.7 s | 2,478 | 11.3 s | 3,237 |
+| ResNet-50 | 10 | 134.1 s | 272 | 114.2 s | 320 (3,197) |
+| ResNet-152 | 1 | 29.5 s | 1,237 | 25.7 s | 1,421 |
+| ResNet-152 | 10 | 279.9 s | 130 | 259.8 s | 140 (1,405) |
+
+- **ResNet-152 is about 2× slower** end to end (2.0× single-crop, 2.1× 10-crop) and 2.3× in the forward pass alone, less than the 2.8× FLOP ratio (11.5 vs 4.1 GFLOPs): the GPU runs the deeper network a little more efficiently per FLOP.
+- **Our 10-crop ResNet-50 (57.18%) beats the paper's 10-crop ResNet-152 (54.74%) in about half the inference time** (134 s vs 280 s), and our single-crop model (56.54%) does it in about 5% of it (15 s).
+- **Why 15 s here and 26 s in the evaluation run.** The 26 s is the whole first pass, including DataLoader worker start-up and cuDNN autotuning on the first batches, on a different node. We believe that one-time start-up is most of the 11 s gap; it matters less over the longer 10-crop run (134 s vs 139 s). We did not time the start-up separately.
+- **10-crop is GPU-bound** (crops/s in the forward pass is the same as single-crop), so it costs ~9× ResNet-50's single-crop loop time on the same node; the 5.4× in the evaluation run is smaller because of the start-up cost in the 26 s.
 
 ## Limitations
 
